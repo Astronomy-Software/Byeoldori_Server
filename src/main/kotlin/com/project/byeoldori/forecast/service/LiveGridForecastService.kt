@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service
 import reactor.core.publisher.Mono
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 data class LiveGridCell(
@@ -57,6 +58,8 @@ class LiveGridForecastService(
     private var liveGrid: MutableList<MutableList<LiveGridCell>> = mutableListOf()
     // 요소별로 비기 시작한 시각(직전 값으로 채운 기간을 로그로 알리기 위함). 갱신 주기는 하나라 동시 갱신은 없다
     private val missingSince = HashMap<String, Instant>()
+    // 일부 요소 요청이 실패한 주기에서 이미 받은 요소(재시도 때 실패한 요소만 다시 요청한다)
+    private val fetched = ConcurrentHashMap<String, FetchedElement>()
 
     /**
      * 완료를 기다릴 수 있도록 Mono<Void>를 반환한다(호출자가 성공/실패를 관찰·재시도 가능).
@@ -83,26 +86,48 @@ class LiveGridForecastService(
         }.then()
     }
 
+    /**
+     * 요소 하나를 받아 격자로 돌려준다. 같은 발표분(tmfc)에서 방금 받아 둔 요소는 다시 요청하지 않는다.
+     * 기상청이 응답을 못 준 실패(504·응답 시간 초과 등)는 [failed] 에 적고 빈 격자로 돌려 다른 요소까지 버리지 않게 한다.
+     * (2026-11-28~29 매일 09~12시·21~23시에 실황 API 만 느려져, 7요소 중 하나만 실패해도 주기 전체가 실패하고
+     *  실황이 3시간씩 멈췄다. Mono.zip 이 나머지 요청을 취소하면서 onErrorDropped ERROR 도 남았다.)
+     * 연결 단계 실패는 그대로 올려 보낸다(기상청에 닿지 못하는 상태 — 프로브·지수 간격 재시도가 맡는다).
+     */
+    private fun fetchElement(
+        tmfc: String, element: String, failed: MutableMap<String, Throwable>
+    ): Mono<MutableList<MutableList<Double?>>> {
+        val kept = fetched[element]
+        if (kept != null && kept.tmfc == tmfc && Duration.between(kept.at, Instant.now()) < FETCHED_TTL) {
+            return Mono.just(kept.grid)
+        }
+        return weatherData.fetchLiveWeather(tmfc, element)
+            .map { body ->
+                val grid = GridDataParser.parseGridData(body)
+                if (grid.isNotEmpty()) fetched[element] = FetchedElement(tmfc, Instant.now(), grid)
+                grid
+            }
+            .onErrorResume { e ->
+                if (KmaFailures.isNetworkFailure(e)) return@onErrorResume Mono.error(e)
+                failed[element] = e
+                Mono.just(mutableListOf())
+            }
+    }
+
     private fun fetchLiveGrid(tmfc: String): Mono<MutableList<MutableList<LiveGridCell>>> {
-        return Mono.zip(
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.T1H),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.VEC),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.WSD),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.PTY),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.RN1),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.REH),
-            weatherData.fetchLiveWeather(tmfc, ForecastElement.SKY),
-        ).map { t ->
-            reachability.onSuccess()
-            val grids = linkedMapOf(
-                ForecastElement.T1H to GridDataParser.parseGridData(t.t1),
-                ForecastElement.VEC to GridDataParser.parseGridData(t.t2),
-                ForecastElement.WSD to GridDataParser.parseGridData(t.t3),
-                ForecastElement.PTY to GridDataParser.parseGridData(t.t4),
-                ForecastElement.RN1 to GridDataParser.parseGridData(t.t5),
-                ForecastElement.REH to GridDataParser.parseGridData(t.t6),
-                ForecastElement.SKY to GridDataParser.parseGridData(t.t7),
-            )
+        val failed: MutableMap<String, Throwable> = ConcurrentHashMap()
+        return Mono.zip(ELEMENTS.map { fetchElement(tmfc, it, failed) }) { results ->
+            @Suppress("UNCHECKED_CAST")
+            ELEMENTS.zip(results.map { it as MutableList<MutableList<Double?>> }).toMap(LinkedHashMap())
+        }.map { grids ->
+            if (failed.isEmpty()) {
+                fetched.clear()  // 전부 받았으면 다음 주기는 처음부터 새로 받는다
+            } else {
+                logger.warn("실황 요소 요청 실패: {} (tmfc={})",
+                    ELEMENTS.filter { it in failed }.joinToString { "$it(${KmaFailures.describe(failed.getValue(it))})" }, tmfc)
+                // 과반이 실패했으면 부분 반영하지 않고 실패로 끝낸다 → 스케줄러가 재시도하고, 받아 둔 요소는 다시 요청하지 않는다
+                if (failed.size * 2 > ELEMENTS.size) throw failed.getValue(ELEMENTS.first { it in failed })
+            }
+            if (failed.size < ELEMENTS.size) reachability.onSuccess()
             // 요소 일부만 비었으면(기상청이 그 요소만 안 만든 발표분) 그 요소만 직전 값으로 채우고 나머지는 새 값으로 갱신한다.
             // (2026-11-07~08 SKY 하나가 17시간 비는 동안 기온·바람까지 통째로 멈췄던 일 방지)
             // 빈 요소가 과반이거나 직전 격자가 없거나 크기가 다르면 예외 없이 이번 갱신만 건너뛰고 기존 캐시를 유지한다.
@@ -111,6 +136,8 @@ class LiveGridForecastService(
             if (incomplete.isNotEmpty()) {
                 val filled = fillFromPrevious(grids, incomplete)
                 if (filled == null) {
+                    // 요청 실패 때문에 채울 수 없는 경우(기동 직후라 직전 격자가 없음 등)는 실패로 끝내 재시도하게 한다
+                    failed.values.firstOrNull()?.let { throw it }
                     logger.warn("실황 격자 중 {} 요소가 비었거나 크기가 달라 이번 갱신을 건너뜁니다. (tmfc={})", incomplete, tmfc)
                     return@map mutableListOf<MutableList<LiveGridCell>>()
                 }
@@ -221,8 +248,18 @@ class LiveGridForecastService(
             "$el ${minutes}분째"
         }
 
+    private class FetchedElement(val tmfc: String, val at: Instant, val grid: MutableList<MutableList<Double?>>)
+
     companion object {
         private const val SNAPSHOT_SLOT = "live"
+
+        private val ELEMENTS = listOf(
+            ForecastElement.T1H, ForecastElement.VEC, ForecastElement.WSD, ForecastElement.PTY,
+            ForecastElement.RN1, ForecastElement.REH, ForecastElement.SKY,
+        )
+
+        // 받아 둔 요소를 다시 쓰는 한도. 한 주기의 재시도(약 9분) 안에서만 쓰고 다음 주기에는 새로 받는다
+        private val FETCHED_TTL: Duration = Duration.ofMinutes(9)
 
         // 직전 셀에서 요소 값을 꺼내 격자 값(Double?)으로 되돌린다
         private val PREVIOUS_FIELD: Map<String, (LiveGridCell) -> Double?> = mapOf(

@@ -16,6 +16,7 @@ import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.schedule
 
@@ -38,6 +39,9 @@ class GridForecastScheduler(
 
     // 태그별 적재 주기 번호. 새 주기가 시작되면 이전 주기의 남은 재시도는 버린다(지수 간격이 cron 간격보다 길어져도 겹치지 않게).
     private val generations = ConcurrentHashMap<String, AtomicLong>()
+
+    // 태그별로 재시도까지 다 쓰고 실패한 주기가 연속 몇 번인지(성공하면 0).
+    private val failedCycles = ConcurrentHashMap<String, AtomicInteger>()
 
     // 서버 시작 시 실황/초단기/단기 데이터 즉시 로드 (메모리 초기화)
     // 배포마다 기상청에서 전부 다시 받지 않도록, Redis 스냅샷이 같은 발표(tmfc)면 그것을 올리고 기상청 호출을 건너뛴다.
@@ -206,7 +210,8 @@ class GridForecastScheduler(
                 { e ->
                     logger.warn("[$tag][$attempt] 오류 발생: ${KmaFailures.describe(e)}")
                     retry(tag, attempt, generation, fetchFunction, e)
-                }
+                },
+                { failedCycles[tag]?.set(0) }
             )
         } catch (e: Exception) {
             logger.warn("[$tag][$attempt] 예외 발생: ${KmaFailures.describe(e)}")
@@ -218,7 +223,12 @@ class GridForecastScheduler(
     fun retry(tag: String, currentAttempt: Int, generation: Long, fetchFunction: () -> Mono<Void>, error: Throwable?): Boolean {
         if (currentAttempt >= maxRetryAttempts) {
             val cause = error?.let { ": ${KmaFailures.describe(it)}" } ?: ""
-            logger.error("[$tag] 최대 재시도 횟수($maxRetryAttempts) 초과 → 중단$cause", error)
+            val failed = failedCycles.computeIfAbsent(tag) { AtomicInteger() }.incrementAndGet()
+            if (isWorthError(tag, failed)) {
+                logger.error("[$tag] 최대 재시도 횟수($maxRetryAttempts) 초과 → 중단(연속 ${failed}주기째)$cause", error)
+            } else {
+                logger.warn("[$tag] 최대 재시도 횟수($maxRetryAttempts) 초과 → 이번 주기 중단(연속 ${failed}주기째, 직전 값 유지·다음 주기에 다시 받음)$cause")
+            }
             return false
         }
         if (generation != currentGeneration(tag)) {
@@ -245,11 +255,21 @@ class GridForecastScheduler(
         return (retryDelayMillis shl shift).coerceAtMost(MAX_RETRY_DELAY_MILLIS)
     }
 
+    /**
+     * 주기 전체 실패를 ERROR 로 남길지. 10분마다 도는 실황·초단기예보는 한두 주기 실패해도 직전 값이 그대로 쓰이고
+     * 다음 주기에 회복되므로 WARN, 연속 [ERROR_AFTER_FAILED_CYCLES] 주기(30분) 실패부터 ERROR.
+     * 하루 몇 번뿐인 단기·중기예보는 한 번 실패해도 다음 기회가 멀어 바로 ERROR.
+     */
+    fun isWorthError(tag: String, consecutiveFailedCycles: Int): Boolean =
+        tag !in FREQUENT_TAGS || consecutiveFailedCycles >= ERROR_AFTER_FAILED_CYCLES
+
     fun nextGeneration(tag: String): Long = generations.computeIfAbsent(tag) { AtomicLong() }.incrementAndGet()
 
     fun currentGeneration(tag: String): Long = generations[tag]?.get() ?: 0L
 
     companion object {
         private const val MAX_RETRY_DELAY_MILLIS = 30 * 60 * 1000L
+        private val FREQUENT_TAGS = setOf("실황", "초단기예보")
+        private const val ERROR_AFTER_FAILED_CYCLES = 3
     }
 }
