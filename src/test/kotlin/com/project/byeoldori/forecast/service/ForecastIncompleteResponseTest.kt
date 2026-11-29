@@ -30,10 +30,15 @@ class ForecastIncompleteResponseTest {
     private val full get() = grid(value)
     private val calls = AtomicInteger()
     private val emptyElements = mutableSetOf<String>()
+    private val failingElements = mutableSetOf<String>()
+    private val requested = mutableListOf<String>()
 
     private val weatherData: WeatherData = mock(WeatherData::class.java).also {
         `when`(it.fetchLiveWeather(anyString(), anyString())).thenAnswer { inv ->
             calls.incrementAndGet()
+            val element = inv.getArgument<String>(1)
+            synchronized(requested) { requested += element }
+            if (element in failingElements) return@thenAnswer Mono.error<String>(IllegalStateException("504 Gateway Timeout"))
             Mono.just(if (inv.getArgument<String>(1) in emptyElements) "" else full)
         }
     }
@@ -106,6 +111,57 @@ class ForecastIncompleteResponseTest {
         live.updateLiveData("202611110600").block()
         assertThat(live.getLiveDataForCell(0, 0)?.sky).isEqualTo(9)  // 새 값
         assertThat(live.getLiveDataForCell(0, 0)?.t1h).isEqualTo(7)  // 빈 요소는 직전 값
+    }
+
+    @Test
+    fun `요소 요청 일부가 실패하면(504·시간 초과) 그 요소만 직전 값으로 채우고 나머지는 갱신한다`() {
+        live.updateLiveData("202611290800").block()
+
+        // 2026-11-28~29 09~12시·21~23시: 실황 API 가 느려 요소 일부가 504·응답 시간 초과
+        value = 9
+        failingElements += listOf(ForecastElement.SKY, ForecastElement.REH)
+        assertThat(catchThrowable { live.updateLiveData("202611290900").block() }).isNull()
+
+        val cell = live.getLiveDataForCell(0, 0)!!
+        assertThat(cell.t1h).isEqualTo(9)   // 받은 요소는 새 값
+        assertThat(cell.sky).isEqualTo(7)   // 실패한 요소는 직전 값
+        assertThat(cell.reh).isEqualTo(7)
+
+        failingElements.clear()
+        live.updateLiveData("202611291000").block()
+        assertThat(live.getLiveDataForCell(0, 0)?.sky).isEqualTo(9)
+    }
+
+    @Test
+    fun `요소 요청 과반이 실패하면 실패로 끝내고, 재시도는 실패한 요소만 다시 요청한다`() {
+        live.updateLiveData("202611290800").block()
+
+        value = 9
+        failingElements += listOf(ForecastElement.T1H, ForecastElement.VEC, ForecastElement.WSD, ForecastElement.PTY)
+        assertThat(catchThrowable { live.updateLiveData("202611290900").block() }).hasMessageContaining("504")
+        assertThat(live.getLiveDataForCell(0, 0)?.t1h).isEqualTo(7)   // 부분 반영하지 않음
+        assertThat(live.getLiveDataForCell(0, 0)?.sky).isEqualTo(7)
+
+        // 재시도(같은 발표분): 이미 받은 RN1·REH·SKY 는 다시 요청하지 않는다
+        failingElements.clear()
+        requested.clear()
+        live.updateLiveData("202611290900").block()
+        assertThat(requested).containsExactlyInAnyOrder(
+            ForecastElement.T1H, ForecastElement.VEC, ForecastElement.WSD, ForecastElement.PTY)
+        assertThat(live.getLiveDataForCell(0, 0)?.t1h).isEqualTo(9)
+        assertThat(live.getLiveDataForCell(0, 0)?.sky).isEqualTo(9)
+
+        // 전부 받은 뒤의 다음 주기는 같은 발표분이어도 처음부터 다시 받는다
+        requested.clear()
+        live.updateLiveData("202611290900").block()
+        assertThat(requested).hasSize(7)
+    }
+
+    @Test
+    fun `직전 격자가 없을 때 요소 요청이 실패하면 실패로 끝내 재시도하게 한다`() {
+        failingElements += ForecastElement.SKY
+        assertThat(catchThrowable { live.updateLiveData("202611290900").block() }).hasMessageContaining("504")
+        assertThat(live.getLiveDataForCell(0, 0)).isNull()
     }
 
     @Test

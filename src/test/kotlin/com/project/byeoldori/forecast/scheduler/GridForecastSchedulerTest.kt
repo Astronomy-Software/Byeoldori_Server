@@ -121,6 +121,15 @@ class GridForecastSchedulerTest {
     }
 
     @Test
+    fun `10분 주기 적재는 연속 3주기 실패부터 ERROR, 단기·중기는 한 번 실패도 ERROR`() {
+        val s = scheduler()
+        assertThat((1..4).map { s.isWorthError("실황", it) }).containsExactly(false, false, true, true)
+        assertThat(s.isWorthError("초단기예보", 2)).isFalse()
+        assertThat(s.isWorthError("단기예보", 1)).isTrue()
+        assertThat(s.isWorthError("중기예보", 1)).isTrue()
+    }
+
+    @Test
     fun `적재 실패는 스케줄러가 처리해 Reactor onErrorDropped 로 새지 않는다`() {
         val dropped = mutableListOf<Throwable>()
         reactor.core.publisher.Hooks.onErrorDropped { dropped.add(it) }
