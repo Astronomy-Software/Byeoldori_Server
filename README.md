@@ -3,7 +3,8 @@
 ![Kotlin](https://img.shields.io/badge/Kotlin-1.9.25-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/SpringBoot-3.4.3-6DB33F?style=for-the-badge&logo=springboot&logoColor=white)
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)
-![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?style=for-the-badge&logo=mysql&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?style=for-the-badge&logo=mysql&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-8.0-47A248?style=for-the-badge&logo=mongodb&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-Cache-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 
 ## 📖 Project Overview
@@ -12,7 +13,7 @@
 본 리포지토리는 Byeoldori 서비스의 **Backend Server**로, 안정적인 데이터 처리와 정확한 정보 제공을 목표로 합니다.
 
 ### 🌟 Key Features
-- **🔑 인증/인가**: JWT(Access/Refresh) 기반 인증, Google OAuth2 소셜 로그인, 이메일 인증
+- **🔑 인증/인가**: JWT(Access/Refresh) 기반 인증, Google·카카오·네이버 소셜 로그인, 이메일 인증
 - **☁️ 기상 예보**: 기상청 API 연동, WebFlux 기반 비동기 데이터 처리, Quartz Scheduler를 이용한 주기적 예보 업데이트
 - **🌙 천문 계산**: Apache Commons Math3를 활용한 달의 위상, 고도 및 관측 적합도 알고리즘 구현
 - **👥 커뮤니티**: 게시글 작성, 댓글, 좋아요, 이미지 업로드(Local/S3 확장 가능)
@@ -26,8 +27,8 @@
 | --- | --- |
 | **Language** | Kotlin (JDK 21) |
 | **Framework** | Spring Boot 3.4.3 |
-| **Database** | MySQL (RDBMS), Redis (Cache) |
-| **ORM / Data** | Spring Data JPA, QueryDSL |
+| **Database** | MySQL 8.4 (RDBMS, Flyway), MongoDB 8.0 (교육 프로그램), Redis (Cache) |
+| **ORM / Data** | Spring Data JPA, Spring Data MongoDB |
 | **Async / Reactive** | Spring WebFlux, Project Reactor, Quartz Scheduler |
 | **API Docs** | SpringDoc OpenAPI (Swagger) |
 | **Testing** | JUnit 5, Mockito, Testcontainers |
