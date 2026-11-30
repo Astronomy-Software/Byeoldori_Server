@@ -32,12 +32,13 @@ jobs:
       deployments: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 20
+          package-manager-cache: false  # v5 부터 생긴 자동 캐시를 끈다(기존 동작 유지)
 
       - name: Fetch openapi.json from server
         run: |
