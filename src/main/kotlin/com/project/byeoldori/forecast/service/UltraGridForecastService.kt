@@ -180,13 +180,26 @@ class UltraGridForecastService(
                     logger.warn("초단기 전체 데이터가 비어 있어 기존 캐시를 유지합니다.")
                     return@flatMap Mono.empty<Void>()
                 }
-                val newMap = LinkedHashMap<String, MutableList<MutableList<UltraGridCell>>>(listOfGrids.size)
-                listOfGrids.forEach { (tmef, grid) -> newMap[tmef] = grid }
+                // 이번 주기에 못 받은 시각은 직전에 받아 둔 값을 유지한다. 받은 것만으로 통째로 바꾸면 그 시각이 응답에서 사라진다
+                // (2026-11-30 기상청 504 가 잦은 동안 초단기 6시간 중 2시간만 내려갔다). 요청 목록에 없는 지난 시각은 버린다.
+                val fetched = listOfGrids.toMap()
+                val previous = ultraTMEFGridMap
+                val wanted = tmefList.distinct()
+                val newMap = LinkedHashMap<String, MutableList<MutableList<UltraGridCell>>>(wanted.size)
+                val kept = ArrayList<String>()
+                wanted.forEach { tmef ->
+                    val grid = fetched[tmef] ?: previous[tmef]?.also { kept += tmef } ?: return@forEach
+                    newMap[tmef] = grid
+                }
                 ultraTMEFGridMap = newMap  // 원자적 참조 교체
                 logger.info("모든 tmef 데이터 업데이트 완료. 결과 개수: ${listOfGrids.size}")
+                if (kept.isNotEmpty()) {
+                    logger.warn("초단기 {}개 시각을 이번 주기에 못 받아 직전 값을 유지합니다: {}", kept.size, kept)
+                }
                 // 다음 배포의 새 컨테이너가 기상청 재적재 없이 올릴 수 있게 Redis 에 남긴다
                 // 일부 tmef 가 빠졌으면 complete=false 로 남겨, 다음 기동에서 같은 발표여도 기상청에서 다시 받게 한다
-                val complete = newMap.size >= tmefList.distinct().size
+                // 직전 값으로 유지한 시각이 있어도 complete=false (이번 발표분으로 받은 것이 아니다)
+                val complete = fetched.size >= wanted.size
                 snapshotStore.saveAsync(ForecastSnapshotKind.ULTRA, tmfc, newMap, UltraGridCellCodec, complete)
             }
             .doOnError { e ->
