@@ -11,12 +11,12 @@ import com.project.byeoldori.forecast.snapshot.ForecastSnapshotStore
 import com.project.byeoldori.forecast.snapshot.GridCellCodec
 import com.project.byeoldori.forecast.snapshot.SnapshotRestore
 import com.project.byeoldori.forecast.utils.forecasts.ForecastElement
+import com.project.byeoldori.forecast.utils.forecasts.GridCellLookup
 import com.project.byeoldori.forecast.utils.forecasts.GridDataParser
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
-import kotlin.math.max
 
 // 단일 격자 셀 구조 (ShortGridCell)
 // TMP: 기온, TMX: 최고기온, TMN: 최저기온, VEC: 풍향, WSD: 풍속,
@@ -278,42 +278,11 @@ class ShortGridForecastService(
         }.sortedBy { it.tmef }
     }
 
-    private fun findNearestDataForEachTmef(x: Int, y: Int, maxRadius: Int = 5): List<Pair<String, ShortGridCell>> {
-        val snapshot = shortTMEFGridMap  // 현재 스냅샷을 한 번만 읽어 일관성 보장
-        val results = mutableListOf<Pair<String, ShortGridCell>>()
-
-        for ((tmef, grid) in snapshot) {
-            if (grid.isEmpty() || grid[0].isEmpty()) continue
-
-            var foundCell: ShortGridCell? = null
-
-            if (y in grid.indices && x in grid[y].indices && grid[y][x].hasData()) {
-                foundCell = grid[y][x]
-            } else {
-                for (radius in 1..maxRadius) {
-                    for (i in -radius..radius) {
-                        for (j in -radius..radius) {
-                            if (max(kotlin.math.abs(i), kotlin.math.abs(j)) < radius) continue
-
-                            val newX = x + j
-                            val newY = y + i
-
-                            if (newY in grid.indices && newX in grid[newY].indices && grid[newY][newX].hasData()) {
-                                foundCell = grid[newY][newX]
-                                break
-                            }
-                        }
-                        if (foundCell != null) break
-                    }
-                    if (foundCell != null) break
-                }
-            }
-            if (foundCell != null) {
-                results.add(tmef to foundCell)
-            }
+    private fun findNearestDataForEachTmef(x: Int, y: Int): List<Pair<String, ShortGridCell>> =
+        // 현재 스냅샷 참조를 한 번만 읽어 일관성 보장
+        shortTMEFGridMap.mapNotNull { (tmef, grid) ->
+            GridCellLookup.nearest(grid, x, y) { it.hasData() }?.let { tmef to it }
         }
-        return results
-    }
 
     /**
      * 격자 결합 로직

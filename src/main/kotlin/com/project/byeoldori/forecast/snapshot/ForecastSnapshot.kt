@@ -54,7 +54,7 @@ interface GridCellCodec<C> {
  */
 object ForecastSnapshotCodec {
     const val MAGIC = 0x42445346          // "BDFS"
-    const val SCHEMA_VERSION = 2          // 2: 헤더에 complete 추가
+    const val SCHEMA_VERSION = 3          // 2: 헤더에 complete 추가, 3: 격자 행 순서가 남→북(2 까지는 뒤집혀 있었다)
     private const val MAX_SLOTS = 200
     private const val MAX_DIM = 2_000
 

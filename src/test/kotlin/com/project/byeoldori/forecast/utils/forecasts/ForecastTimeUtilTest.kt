@@ -43,19 +43,23 @@ class ForecastTimeUtilTest {
     }
 
     @Test
-    fun `초단기 tmef 는 다음 1~6시간 정각`() {
-        val list = ForecastTimeUtil.getNext6UltraTmef(LocalDateTime.of(2026, 10, 20, 21, 45))
-        assertThat(list).containsExactly(
-            "202610202200", "202610202300", "202610210000",
-            "202610210100", "202610210200", "202610210300",
-        )
+    fun `초단기 tmef 는 발표가 제공하는 시각까지만 요청한다`() {
+        // 30분 발표(21:30)는 03시까지
+        assertThat(ForecastTimeUtil.getUltraTmefs("202612012130", LocalDateTime.of(2026, 12, 1, 22, 33)))
+            .containsExactly("202612012300", "202612020000", "202612020100", "202612020200", "202612020300")
+        // 정시 발표(21:00)는 02시까지
+        assertThat(ForecastTimeUtil.getUltraTmefs("202612012100", LocalDateTime.of(2026, 12, 1, 22, 3)))
+            .containsExactly("202612012300", "202612020000", "202612020100", "202612020200")
     }
 
     @Test
-    fun `초단기 tmef 는 현재 시각 정각은 포함하지 않는다`() {
-        val list = ForecastTimeUtil.getNext6UltraTmef(LocalDateTime.of(2026, 10, 20, 21, 0))
-        assertThat(list).hasSize(6)
-        assertThat(list.first()).isEqualTo("202610202200")
+    fun `초단기 tmef 는 언제 수집해도 4~5개이고 현재 정각은 포함하지 않는다(연말 경계 포함)`() {
+        val format = DateTimeFormatter.ofPattern("yyyyMMddHHmm")
+        (0 until 24 * 6).map { LocalDateTime.of(2026, 12, 31, 0, 3).plusMinutes(it * 10L) }.forEach { now ->
+            val list = ForecastTimeUtil.getUltraTmefs(ForecastTimeUtil.getStableUltraTmfc(now), now)
+            assertThat(list.size).`as`("수집 시각 %s", now).isBetween(4, 5)
+            assertThat(list.first()).isEqualTo(now.plusHours(1).withMinute(0).format(format))
+        }
     }
 
     @Test
