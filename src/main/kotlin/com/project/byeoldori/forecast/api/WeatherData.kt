@@ -34,6 +34,21 @@ class WeatherData(
                 .doBeforeRetry { logger.info("$label 응답 중 연결이 끊겨 한 번 더 요청합니다: ${KmaFailures.describe(it.failure())}") }
                 .onRetryExhaustedThrow { _, signal -> signal.failure() }
         )
+
+    /**
+     * 기상청 게이트웨이가 응답을 못 준 요청(502·504, 응답 시간 초과)을 잠깐 뒤 최대 [GATEWAY_RETRIES]번 다시 보낸다.
+     * 2026-12-01 09:46 지연 시간대 실측: 같은 요청을 순차로 보내도 7건 중 1~2건이 50초 뒤 504 였고, 곧바로 다시 보내면 0.2초에 왔다
+     * (동시 21건도 전부 0.5초 — 동시 요청 수와 무관한, 요청 단위의 무작위 실패). 요청 하나가 실패하면 그 시각(tmef) 전체가 빠져
+     * 초단기 시각 단위 실패가 45%였다. 그 밖의 HTTP 오류(500·503 등)와 연결 단계 실패는 다시 보내지 않는다.
+     */
+    private fun Mono<String>.retryGatewayBusy(label: String): Mono<String> =
+        retryWhen(
+            Retry.fixedDelay(GATEWAY_RETRIES, transientRetryDelay)
+                .filter(KmaFailures::isGatewayBusy)
+                .doBeforeRetry { logger.info("$label 기상청 응답 지연으로 다시 요청합니다(${it.totalRetries() + 1}/$GATEWAY_RETRIES): ${KmaFailures.describe(it.failure())}") }
+                .onRetryExhaustedThrow { _, signal -> signal.failure() }
+        )
+
     // 실황 조회
     fun fetchLiveWeather(tmfc: String, vars: String): Mono<String> {
         return weatherApiClient.get()
@@ -46,6 +61,7 @@ class WeatherData(
             }
             .retrieve()
             .bodyToMono(String::class.java)
+            .retryGatewayBusy("실황 vars=$vars")
     }
 
     fun fetchUltraShortForecast(tmfc: String, tmef: String, vars: String): Mono<String> {
@@ -61,6 +77,7 @@ class WeatherData(
             .retrieve()
             .bodyToMono(String::class.java)
             .retryTransientOnce("초단기예보 tmef=$tmef vars=$vars")
+            .retryGatewayBusy("초단기예보 tmef=$tmef vars=$vars")
             // 구독 시작 시점에 로그
             .doOnSubscribe {
                 logger.info("초단기예보 API 호출 시작 - tmfc=$tmfc, tmef=$tmef, vars=$vars")
@@ -90,6 +107,7 @@ class WeatherData(
             .retrieve()
             .bodyToMono(String::class.java)
             .retryTransientOnce("단기예보 tmef=$tmef vars=$vars")
+            .retryGatewayBusy("단기예보 tmef=$tmef vars=$vars")
             // 구독 시작 시점에 로그
             .doOnSubscribe {
                 logger.info("단기예보 API 호출 시작 - tmfc=$tmfc, tmef=$tmef, vars=$vars")
@@ -138,5 +156,9 @@ class WeatherData(
             .doOnSubscribe { logger.info("중기 기온 예보 API 호출 시작 - tmfc=$tmfc1~$tmfc2") }
             .doOnSuccess { logger.info("중기 기온 예보 API 호출 성공 - tmfc=$tmfc1~$tmfc2") }
             .doOnError { logger.warn("중기 기온 예보 API 호출 실패 - tmfc=$tmfc1~$tmfc2: ${KmaFailures.describe(it)}") }
+    }
+
+    companion object {
+        const val GATEWAY_RETRIES = 2L
     }
 }

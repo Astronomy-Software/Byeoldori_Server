@@ -2,6 +2,7 @@ package com.project.byeoldori.forecast.api
 
 import org.springframework.stereotype.Component
 import org.springframework.web.reactive.function.client.WebClientRequestException
+import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Mono
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -50,6 +51,23 @@ object KmaFailures {
             depth++
         }
         return true
+    }
+
+    /**
+     * 기상청 게이트웨이가 응답을 못 준 실패인지(요청 단위 재시도 대상): HTTP 502·504, 또는 연결은 됐는데 응답 시간 초과.
+     * 지연 시간대에 요청 단위로 무작위로 나고 곧바로 다시 보내면 대부분 성공한다. 500·503 등 그 밖의 상태와 연결 단계 실패는 아니다.
+     */
+    fun isGatewayBusy(error: Throwable?): Boolean {
+        if (error is WebClientResponseException) return error.statusCode.value() == 502 || error.statusCode.value() == 504
+        if (error !is WebClientRequestException || isNetworkFailure(error)) return false
+        var e: Throwable? = error
+        var depth = 0
+        while (e != null && depth < 10) {
+            if (e is java.util.concurrent.TimeoutException || e is io.netty.handler.timeout.TimeoutException) return true
+            e = e.cause.takeIf { it !== e }
+            depth++
+        }
+        return false
     }
 
     /**

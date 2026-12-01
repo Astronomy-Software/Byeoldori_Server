@@ -84,6 +84,34 @@ class WeatherDataTransientRetryTest {
         assertThat(calls.get()).isEqualTo(1)
     }
 
+    private fun gateway(status: Int) =
+        WebClientResponseException.create(status, "Gateway", HttpHeaders.EMPTY, ByteArray(0), null)
+
+    @Test
+    fun `기상청 504·502·응답 시간 초과는 최대 2번 다시 보내 성공한다`() {
+        val wd = weatherData(gateway(504), gateway(502))
+        assertThat(wd.fetchUltraShortForecast("202612010830", "202612011500", "PTY").block()).isEqualTo("ok")
+        assertThat(calls.get()).isEqualTo(3)
+
+        calls.set(0)
+        val live = weatherData(requestError(io.netty.handler.timeout.ReadTimeoutException.INSTANCE))
+        assertThat(live.fetchLiveWeather("202612010800", "WSD").block()).isEqualTo("ok")
+        assertThat(calls.get()).isEqualTo(2)
+
+        calls.set(0)
+        val short = weatherData(gateway(504))
+        assertThat(short.fetchShortForecast("2026120108", "2026120109", "TMP").block()).isEqualTo("ok")
+        assertThat(calls.get()).isEqualTo(2)
+    }
+
+    @Test
+    fun `504 가 세 번 이어지면 3회에서 멈추고 실패를 돌려준다`() {
+        val wd = weatherData(gateway(504), gateway(504), gateway(504), gateway(504))
+        val error = catchThrowable { wd.fetchUltraShortForecast("202612010830", "202612011500", "PTY").block() }
+        assertThat(error).isInstanceOf(WebClientResponseException::class.java)
+        assertThat(calls.get()).isEqualTo(3)
+    }
+
     @Test
     fun `응답 시간 초과는 일시적 끊김으로 보지 않는다`() {
         val timeout = requestError(io.netty.handler.timeout.ReadTimeoutException.INSTANCE)
