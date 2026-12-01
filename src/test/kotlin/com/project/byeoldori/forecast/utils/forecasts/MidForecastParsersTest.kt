@@ -81,6 +81,23 @@ class MidForecastParsersTest {
         assertThat(land.parse(landBody)).allSatisfy { assertThat(it.id).isEqualTo(0L) }
     }
 
+    @Test
+    fun `날씨 문구에 띄어쓰기가 있어도 강수확률을 마지막 열에서 읽는다`() {
+        // 실제 응답(2026-11-30 18시 발표분). 문구가 따옴표로 묶여 오고 안에 공백이 있다
+        val response = """
+            # REG_ID TM_FC        TM_EF        MOD STN C SKY  PRE  CONF WF    RN_ST
+            11B00000 202611301800 202612050000 A02 109 2 WB04 WB00 없음 "흐림" 10
+            11B00000 202611301800 202612051200 A02 109 2 WB04 WB09 없음 "흐리고 비" 60
+            11B00000 202611301800 202612061200 A02 109 2 WB03 WB09 없음 "구름많고 한때 비" 70
+        """.trimIndent()
+
+        val rows = MidForecastParser().parse(response)
+
+        assertThat(rows.map { it.rnSt }).containsExactly(10, 60, 70)
+        assertThat(rows.map { it.sky }).containsExactly("WB04", "WB04", "WB03")
+        assertThat(rows.map { it.pre }).containsExactly("WB00", "WB09", "WB09")
+    }
+
     // 기상청 응답 형식: REG_ID TM_FC TM_EF MOD STN C MIN MAX MIN_L MIN_H MAX_L MAX_H
     private val tempBody = """
         #START7777
