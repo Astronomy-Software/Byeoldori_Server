@@ -4,6 +4,7 @@ import com.project.byeoldori.common.exception.*
 import jakarta.mail.MessagingException
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.mail.MailException
 import org.springframework.mail.javamail.JavaMailSender
 import org.springframework.mail.javamail.MimeMessageHelper
 import org.springframework.stereotype.Service
@@ -51,7 +52,9 @@ class EmailService(
             helper.setText(buildPasswordResetBody(name, resetUrl), true)
 
             mailSender.send(message)
-        } catch (e: MessagingException) {
+        } catch (e: Exception) {
+            // SMTP 오류는 jakarta MessagingException 이 아니라 Spring 의 MailException(런타임)으로 나온다
+            if (e !is MessagingException && e !is MailException) throw e
             logger.error("비밀번호 재설정 메일 전송 실패: {}", e.message)
             throw InternalServerException(ErrorCode.EMAIL_SEND_FAILED.message)
         }
@@ -76,7 +79,9 @@ class EmailService(
             helper.setText(buildTemporaryPasswordBody(name, tempPassword), true)
 
             mailSender.send(message)
-        } catch (e: MessagingException) {
+        } catch (e: Exception) {
+            // SMTP 오류는 jakarta MessagingException 이 아니라 Spring 의 MailException(런타임)으로 나온다
+            if (e !is MessagingException && e !is MailException) throw e
             logger.error("임시 비밀번호 메일 전송 실패: {}", e.message)
             throw InternalServerException(ErrorCode.EMAIL_SEND_FAILED.message)
         }
@@ -102,7 +107,9 @@ class EmailService(
             helper.setText(buildEmailBody(token), true)
 
             mailSender.send(message)
-        } catch (e: MessagingException) {
+        } catch (e: Exception) {
+            // SMTP 오류는 jakarta MessagingException 이 아니라 Spring 의 MailException(런타임)으로 나온다
+            if (e !is MessagingException && e !is MailException) throw e
             logger.error("이메일 인증 메일 전송 실패: {}", e.message)
             throw InternalServerException(ErrorCode.EMAIL_SEND_FAILED.message)
         }

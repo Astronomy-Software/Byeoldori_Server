@@ -61,7 +61,7 @@ mongo_counts() { # $1=컨테이너
 
 require_recent_backup() {
   local latest
-  latest=$(ls -d "$BACKUP_ROOT"/2026* 2>/dev/null | tail -1 || true)
+  latest=$(ls -d "$BACKUP_ROOT"/20[0-9][0-9]* 2>/dev/null | tail -1 || true)
   [ -n "$latest" ] || die "백업이 없다. 먼저 bash scripts/backup.sh"
   if [ -n "$(find "$latest" -maxdepth 0 -mmin +60)" ]; then
     die "최근 백업($latest)이 1시간보다 오래됐다. 먼저 bash scripts/backup.sh 로 새로 백업"

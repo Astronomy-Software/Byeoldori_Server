@@ -116,4 +116,6 @@ jobs:
               fields: $fields
             }]
           }')
-          curl -sf -H "Content-Type: application/json" -d "${PAYLOAD}" "$DISCORD_URL"
+          # 알림 실패(웹훅 없음·Discord 오류)로 이미 끝난 문서 배포를 실패로 표시하지 않는다
+          [ -z "$DISCORD_URL" ] && exit 0
+          curl -sf -H "Content-Type: application/json" -d "${PAYLOAD}" "$DISCORD_URL" || true
