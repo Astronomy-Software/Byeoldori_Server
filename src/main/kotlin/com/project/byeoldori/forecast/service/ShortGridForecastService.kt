@@ -135,6 +135,10 @@ class ShortGridForecastService(
                 ForecastElement.SNO to snoGrid, ForecastElement.REH to rehGrid,
             ))
             check(incomplete.isEmpty()) { "격자 요소 $incomplete 가 비었거나 크기가 다름 (tmfc=$tmfc, tmef=$tmef)" }
+            // 제공하지 않는 시각은 오류 대신 값이 모두 0 인 격자로 온다. 전국 습도가 0% 일 수는 없으므로 습도로 가려낸다(초단기와 같음)
+            check(rehGrid.any { row -> row.any { it != null && it != 0.0 } }) {
+                "습도가 전부 0 — 기상청이 제공하지 않는 시각 (tmfc=$tmfc, tmef=$tmef)"
+            }
 
             // 2차원 ShortGridCell 리스트 결합
             val combinedGrid = combineShortGrids(

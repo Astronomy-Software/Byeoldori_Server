@@ -77,29 +77,26 @@ class ForecastTimeUtilTest {
     }
 
     @Test
-    fun `단기 tmef 목록은 tmfc 다음 시각부터 1시간 간격으로 자정에 끝난다`() {
-        val tmfc = LocalDateTime.parse(ForecastTimeUtil.getTMFCTimeForShort(), shortFmt)
-        val list = ForecastTimeUtil.getTMEFTimesForShortForecast()
+    fun `단기 tmef 목록은 언제 수집해도 tmfc 다음 시각부터 1시간 간격으로 발표별 마지막 자정에 끝난다`() {
+        // 이틀(연말 경계 포함)을 10분 간격으로
+        (0 until 48 * 6).map { LocalDateTime.of(2026, 12, 30, 0, 0).plusMinutes(it * 10L) }.forEach { now ->
+            val tmfc = LocalDateTime.parse(ForecastTimeUtil.getTMFCTimeForShort(now), shortFmt)
+            val times = ForecastTimeUtil.getTMEFTimesForShortForecast(now).map { LocalDateTime.parse(it, shortFmt) }
 
-        assertThat(list).isNotEmpty
-        assertThat(list).allSatisfy { assertThat(it).hasSize(10) }
-        val times = list.map { LocalDateTime.parse(it, shortFmt) }
+            assertThat(times.first()).`as`("수집 시각 %s", now).isEqualTo(tmfc.plusHours(1))
+            times.zipWithNext().forEach { (a, b) -> assertThat(b).isEqualTo(a.plusHours(1)) }
+            val days = if (tmfc.hour in setOf(2, 5, 8, 11, 14)) 3L else 4L
+            assertThat(times.last()).`as`("수집 시각 %s", now).isEqualTo(tmfc.toLocalDate().plusDays(days).atStartOfDay())
+        }
+    }
 
-        // 첫 시각은 발표시각 1시간 뒤(단, 두 호출 사이 발표가 바뀌는 경계는 ±3시간 허용)
-        assertThat(times.first()).isAfterOrEqualTo(tmfc.plusHours(1))
-        assertThat(times.first()).isBeforeOrEqualTo(tmfc.plusHours(4))
-
-        // 1시간 간격, 오름차순
-        times.zipWithNext().forEach { (a, b) -> assertThat(b).isEqualTo(a.plusHours(1)) }
-
-        // 마지막은 자정(00시) — 02~14시 발표는 +3일, 17~23시 발표는 +4일 자정
-        val last = times.last()
-        assertThat(last.hour).isEqualTo(0)
-        val expectedEnd = if (times.first().minusHours(1).hour in setOf(2, 5, 8, 11, 14))
-            times.first().toLocalDate().plusDays(3).atStartOfDay()
-        else times.first().toLocalDate().plusDays(4).atStartOfDay()
-        // 첫 시각이 자정(=다음 날)인 경우 하루 어긋날 수 있어 두 값 중 하나
-        assertThat(last).isIn(expectedEnd, expectedEnd.minusDays(1))
-        assertThat(times.size).isBetween(48, 96)
+    @Test
+    fun `발표 직전 시간대에도 다음 발표의 목록을 요청하지 않는다`() {
+        // 16:30 → 14시 발표. 예전에는 17시 발표의 목록(18시~12/5 00시)을 요청했다
+        val now = LocalDateTime.of(2026, 12, 1, 16, 30)
+        assertThat(ForecastTimeUtil.getTMFCTimeForShort(now)).isEqualTo("2026120114")
+        val list = ForecastTimeUtil.getTMEFTimesForShortForecast(now)
+        assertThat(list.first()).isEqualTo("2026120115")
+        assertThat(list.last()).isEqualTo("2026120400")
     }
 }

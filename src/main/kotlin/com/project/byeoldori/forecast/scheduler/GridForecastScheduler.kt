@@ -14,6 +14,7 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import reactor.core.publisher.Mono
 import reactor.core.scheduler.Schedulers
+import java.time.LocalDateTime
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -132,7 +133,9 @@ class GridForecastScheduler(
         fetchWithRetry(
             tag = "단기예보",
             fetchFunction = {
-                shortGridForecastService.updateAllShortTMEFData(getTMFCTimeForShort(), getTMEFTimesForShortForecast())
+                // 발표시각과 요청 시각 목록은 같은 순간을 기준으로 정한다(사이에 발표가 바뀌면 서로 어긋난다)
+                val now = LocalDateTime.now()
+                shortGridForecastService.updateAllShortTMEFData(getTMFCTimeForShort(now), getTMEFTimesForShortForecast(now))
             }
         )
     }
