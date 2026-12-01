@@ -17,6 +17,10 @@ version = "0.0.1-SNAPSHOT"
 // GitHub 러너가 Docker 29 로 오른 뒤 CI 의 contextLoads 가 DockerClientProviderStrategy 오류로 깨져 1.21.4 로 올린다.
 extra["testcontainers.version"] = "1.21.4"
 
+// Spring Boot 3.4.3 이 고정한 Tomcat 10.1.36 의 보안 권고(멀티파트 메모리 소진 CVE-2025-48988 등) 때문에 Tomcat 만 올린다.
+// Spring Boot 를 3.4.x 이상으로 올려 이 버전보다 새 Tomcat 이 관리되면 지운다.
+extra["tomcat.version"] = "10.1.62"
+
 java {
 	sourceCompatibility = JavaVersion.VERSION_21
 	targetCompatibility = JavaVersion.VERSION_21
