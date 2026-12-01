@@ -5,28 +5,26 @@ import org.junit.jupiter.api.Test
 
 /**
  * GridDataParser 순수 파싱 로직 검증 (Spring 컨텍스트 불필요).
- * 규칙: numCols 개씩 행 분할, 행 순서 반전, "-99" 접두 토큰은 null, 파싱 실패도 null.
+ * 규칙: numCols 개씩 행 분할(응답 순서 그대로, 첫 행이 남쪽), "-99" 접두 토큰은 null, 파싱 실패도 null.
  */
 class GridDataParserTest {
 
     @Test
-    fun `numCols 단위로 그룹화하고 행 순서를 반전한다`() {
-        // 토큰: [1,2,3,4] numCols=2 → 원본 [[1,2],[3,4]] → 반전 [[3,4],[1,2]]
+    fun `numCols 단위로 그룹화하고 응답의 행 순서를 유지한다`() {
         val result = GridDataParser.parseGridData("1,2,3,4", numCols = 2)
 
         assertThat(result).hasSize(2)
-        assertThat(result[0]).containsExactly(3.0, 4.0)
-        assertThat(result[1]).containsExactly(1.0, 2.0)
+        assertThat(result[0]).containsExactly(1.0, 2.0)
+        assertThat(result[1]).containsExactly(3.0, 4.0)
     }
 
     @Test
     fun `-99 접두 토큰은 null로 변환된다`() {
-        // [1.5, -99.00, 3, 4] numCols=2 → [[1.5,null],[3,4]] → 반전 [[3,4],[1.5,null]]
         val result = GridDataParser.parseGridData("1.5,-99.00,3,4", numCols = 2)
 
         assertThat(result).hasSize(2)
-        assertThat(result[0]).containsExactly(3.0, 4.0)
-        assertThat(result[1]).containsExactly(1.5, null)
+        assertThat(result[0]).containsExactly(1.5, null)
+        assertThat(result[1]).containsExactly(3.0, 4.0)
     }
 
     @Test
@@ -34,8 +32,8 @@ class GridDataParserTest {
         val result = GridDataParser.parseGridData(" 1 , 2 , , 3 , 4 ", numCols = 2)
 
         assertThat(result).hasSize(2)
-        assertThat(result[0]).containsExactly(3.0, 4.0)
-        assertThat(result[1]).containsExactly(1.0, 2.0)
+        assertThat(result[0]).containsExactly(1.0, 2.0)
+        assertThat(result[1]).containsExactly(3.0, 4.0)
     }
 
     @Test
@@ -52,7 +50,7 @@ class GridDataParserTest {
         val result = GridDataParser.parseGridData("1,2,3,4,5", numCols = 2)
 
         assertThat(result).hasSize(2)
-        assertThat(result.flatten()).containsExactly(3.0, 4.0, 1.0, 2.0)
+        assertThat(result.flatten()).containsExactly(1.0, 2.0, 3.0, 4.0)
     }
 
     @Test

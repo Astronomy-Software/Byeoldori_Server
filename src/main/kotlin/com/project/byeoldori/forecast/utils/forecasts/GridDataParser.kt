@@ -10,7 +10,7 @@ object GridDataParser {
      * 각 값이 "-99.00"이면 null, 그 외에는 Double로 변환합니다.
      *
      * @param data 전체 데이터 문자열 (쉼표로 구분되어 있음)
-     * @return 2차원 리스트 (행의 개수: 253, 열의 개수: 149 예상) - 행 순서는 위아래가 반전됨.
+     * @return 2차원 리스트 (행의 개수: 253, 열의 개수: 149 예상) - 응답 순서 그대로(첫 행이 가장 남쪽, 첫 열이 가장 서쪽). 셀 조회는 GridCellLookup 을 쓴다.
      */
     fun parseGridData(data: String, numCols: Int = 149): MutableList<MutableList<Double?>> {
         val result: MutableList<MutableList<Double?>> = ArrayList()
@@ -43,9 +43,6 @@ object GridDataParser {
             }
             result.add(row)
         }
-
-        // 행 순서를 반전시켜 맨 위의 행이 원래 맨 아래 행이 되도록 함.
-        result.reverse()
 
         if (result.isEmpty()) {
             // 빈 응답(0행)은 호출한 서비스가 incompleteGrids 로 어느 요소가 비었는지 한 줄로 알린다.

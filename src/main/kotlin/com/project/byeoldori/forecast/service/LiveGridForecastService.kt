@@ -9,6 +9,7 @@ import com.project.byeoldori.forecast.snapshot.ForecastSnapshotStore
 import com.project.byeoldori.forecast.snapshot.GridCellCodec
 import com.project.byeoldori.forecast.snapshot.SnapshotRestore
 import com.project.byeoldori.forecast.utils.forecasts.ForecastElement
+import com.project.byeoldori.forecast.utils.forecasts.GridCellLookup
 import com.project.byeoldori.forecast.utils.forecasts.GridDataParser
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
@@ -16,7 +17,6 @@ import reactor.core.publisher.Mono
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 data class LiveGridCell(
     val t1h: Int?,
@@ -180,21 +180,7 @@ class LiveGridForecastService(
         )
     }
 
-    private fun findNearest(x: Int, y: Int, maxRadius: Int = 5): LiveGridCell? {
-        val grid = liveGrid
-        if (grid.isEmpty() || grid[0].isEmpty()) return null
-        if (y in grid.indices && x in grid[y].indices && grid[y][x].hasData()) return grid[y][x]
-        for (radius in 1..maxRadius) {
-            for (i in -radius..radius) {
-                for (j in -radius..radius) {
-                    if (maxOf(abs(i), abs(j)) < radius) continue
-                    val ny = y + i; val nx = x + j
-                    if (ny in grid.indices && nx in grid[ny].indices && grid[ny][nx].hasData()) return grid[ny][nx]
-                }
-            }
-        }
-        return null
-    }
+    private fun findNearest(x: Int, y: Int): LiveGridCell? = GridCellLookup.nearest(liveGrid, x, y) { it.hasData() }
 
     private fun combineGrids(
         t1h: MutableList<MutableList<Double?>>, vec: MutableList<MutableList<Double?>>,

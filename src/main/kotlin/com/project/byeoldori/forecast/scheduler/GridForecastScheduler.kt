@@ -118,7 +118,7 @@ class GridForecastScheduler(
             tag = "초단기예보",
             fetchFunction = {
                 val tmfc = ForecastTimeUtil.getStableUltraTmfc()  // ← 60분 전 기준 안정적 tmfc
-                val tmefList = ForecastTimeUtil.getNext6UltraTmef()
+                val tmefList = ForecastTimeUtil.getUltraTmefs(tmfc)
                 ultraGridForecastService.updateAllUltraTMEFData(tmfc, tmefList)
             }
         )

@@ -13,7 +13,11 @@ class RegionMapperTest {
         assertThat(RegionMapper.getDoBySi("11B10101")).isEqualTo("11B00000") // 서울
         assertThat(RegionMapper.getDoBySi("11H20201")).isEqualTo("11H20000") // 부산
         assertThat(RegionMapper.getDoBySi("11E00101")).isEqualTo("11H10000") // 울릉도 → 경북
-        assertThat(RegionMapper.getDoBySi("21F10501")).isEqualTo("11F20000") // 전남권
+        // 군산·김제·고창·부안은 전북(예전에는 전남 목록에 있어 전남의 하늘상태·강수확률을 받았다)
+        listOf("21F10501", "21F10502", "21F10601", "21F10602").forEach {
+            assertThat(RegionMapper.getDoBySi(it)).isEqualTo("11F10000")
+        }
+        assertThat(RegionMapper.getDoBySi("21F20101")).isEqualTo("11F20000") // 전남권
     }
 
     @Test

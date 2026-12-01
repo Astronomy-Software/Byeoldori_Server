@@ -11,12 +11,12 @@ import com.project.byeoldori.forecast.snapshot.ForecastSnapshotStore
 import com.project.byeoldori.forecast.snapshot.GridCellCodec
 import com.project.byeoldori.forecast.snapshot.SnapshotRestore
 import com.project.byeoldori.forecast.utils.forecasts.ForecastElement
+import com.project.byeoldori.forecast.utils.forecasts.GridCellLookup
 import com.project.byeoldori.forecast.utils.forecasts.GridDataParser
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
-import kotlin.math.max
 
 // 단일 격자 셀 구조
 data class UltraGridCell(
@@ -110,6 +110,10 @@ class UltraGridForecastService(
                 ForecastElement.SKY to skyGrid,
             ))
             check(incomplete.isEmpty()) { "격자 요소 $incomplete 가 비었거나 크기가 다름 (tmfc=$tmfc, tmef=$tmef)" }
+            // 제공 범위를 벗어난 시각은 오류 대신 값이 모두 0 인 격자로 온다. 전국 습도가 0% 일 수는 없으므로 습도로 가려낸다
+            check(rehGrid.any { row -> row.any { it != null && it != 0.0 } }) {
+                "습도가 전부 0 — 기상청이 제공하지 않는 시각 (tmfc=$tmfc, tmef=$tmef)"
+            }
 
             // 2차원 GridCell 리스트 결합
             val combinedGrid = combineUltraGrids(
@@ -251,47 +255,11 @@ class UltraGridForecastService(
     }
 
     // 주변 탐색 로직 추가 -> 탐색 반경은 5칸(25km)
-    private fun findNearestDataForEachTmef(x: Int, y: Int, maxRadius: Int = 5): List<Pair<String, UltraGridCell>> {
-        val snapshot = ultraTMEFGridMap  // 현재 스냅샷을 한 번만 읽어 일관성 보장
-        val results = mutableListOf<Pair<String, UltraGridCell>>()
-
-        // 모든 예보 시간(tmef)에 대해 각각 가장 가까운 데이터를 탐색
-        for ((tmef, grid) in snapshot) {
-            if (grid.isEmpty() || grid[0].isEmpty()) continue
-
-            var foundCell: UltraGridCell? = null
-
-            // 1. 요청된 좌표에서 먼저 확인
-            if (y in grid.indices && x in grid[y].indices && grid[y][x].hasData()) {
-                foundCell = grid[y][x]
-            } else {
-                // 2. 데이터가 없으면 주변을 나선형으로 탐색
-                for (radius in 1..maxRadius) {
-                    for (i in -radius..radius) {
-                        for (j in -radius..radius) {
-                            // 더 안쪽 원은 이미 탐색했으므로 건너뜀
-                            if (max(kotlin.math.abs(i), kotlin.math.abs(j)) < radius) continue
-
-                            val newX = x + j
-                            val newY = y + i
-
-                            if (newY in grid.indices && newX in grid[newY].indices && grid[newY][newX].hasData()) {
-                                foundCell = grid[newY][newX]
-                                break
-                            }
-                        }
-                        if (foundCell != null) break
-                    }
-                    if (foundCell != null) break
-                }
-            }
-
-            if (foundCell != null) {
-                results.add(tmef to foundCell)
-            }
+    private fun findNearestDataForEachTmef(x: Int, y: Int): List<Pair<String, UltraGridCell>> =
+        // 현재 스냅샷 참조를 한 번만 읽어 일관성 보장
+        ultraTMEFGridMap.mapNotNull { (tmef, grid) ->
+            GridCellLookup.nearest(grid, x, y) { it.hasData() }?.let { tmef to it }
         }
-        return results
-    }
 
     /**
      * 격자 결합 로직

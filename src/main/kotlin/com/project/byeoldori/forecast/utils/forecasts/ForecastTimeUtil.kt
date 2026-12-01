@@ -49,14 +49,19 @@ object ForecastTimeUtil {
     }
 
     /**
-     * 예보 시각 리스트 (현재 시각 기준 이후 6시간)
+     * 초단기예보 발표(tmfc)가 실제로 제공하는 시각 중 아직 지나지 않은 것(다음 정시부터).
+     * 제공되는 마지막 시각은 정시 발표면 발표 시 +5시간, 30분 발표면 +6시간이다
+     * (2026-12-01 실측: 21:00 → 02시, 21:30 → 03시, 22:00 → 03시). 그 뒤 시각을 요청하면 오류가 아니라 값이 모두 0 인
+     * 격자가 와서 기온 0℃·습도 0% 인 예보로 나갔다. 그 뒤 시각은 단기예보에 있다.
      */
-    fun getNext6UltraTmef(now: LocalDateTime = LocalDateTime.now()): List<String> {
-        return (1..6).map {
-            now.plusHours(it.toLong())
-                .withMinute(0).withSecond(0).withNano(0)
-                .format(formatter)
-        }
+    fun getUltraTmefs(tmfc: String, now: LocalDateTime = LocalDateTime.now()): List<String> {
+        val issued = LocalDateTime.parse(tmfc, formatter)
+        val last = issued.withMinute(0).plusHours(if (issued.minute == 0) 5 else 6)
+        val first = now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
+        return generateSequence(first) { it.plusHours(1) }
+            .takeWhile { !it.isAfter(last) }
+            .map { it.format(formatter) }
+            .toList()
     }
 
     fun getTMFCTimeForShort(): String {
