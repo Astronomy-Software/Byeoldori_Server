@@ -22,7 +22,9 @@ class AstroCalculator {
     fun getMoonAltitude(dateTime: LocalDateTime, latitude: Double, longitude: Double, zone: ZoneId = ZoneId.of("Asia/Seoul")): Double {
         val utc = dateTime.atZone(zone).withZoneSameInstant(ZoneOffset.UTC)
         val jd = toJulianDateUTC(utc)
-        val d = jd - J2000
+        // 아래 궤도 요소(N, w, M)는 일수 d 가 1999-12-31 0h UT(JD 2451543.5)에서 0 인 식이다.
+        // J2000.0(JD 2451545.0) 기준으로 넣으면 d 가 1.5일 작아 달 경도가 약 20° 어긋난다(월출·월몰 약 1.3시간).
+        val d = jd - MOON_ELEMENTS_EPOCH_JD
 
         // 궤도 요소(근사): 간이 모델
         val N = deg2rad(normDeg(125.1228 - 0.0529538083 * d)) // 승교점 경도
@@ -108,6 +110,7 @@ class AstroCalculator {
     private fun rad2deg(r: Double) = r * r2d
 
     companion object {
+        private const val MOON_ELEMENTS_EPOCH_JD = 2451543.5
         private const val J2000 = 2451545.0
         private const val d2r = Math.PI / 180.0
         private const val r2d = 180.0 / Math.PI

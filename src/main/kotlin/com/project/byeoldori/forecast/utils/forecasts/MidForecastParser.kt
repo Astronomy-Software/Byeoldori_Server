@@ -28,7 +28,10 @@ class MidForecastParser {
                     tmEf = columns[2],
                     sky = columns[6],
                     pre = columns[7],
-                    rnSt = columns[10].toIntOrNull() ?: 0
+                    // 강수확률은 마지막 열에서 읽는다. 날씨 문구(WF)에 띄어쓰기가 있으면("흐리고 비", "구름많고 한때 비")
+                    // 공백 분리에서 열이 밀려 11번째 열이 문구 조각이 되고, 강수확률이 0 으로 저장됐다
+                    // (2026-11-30 18시 발표분 135행 중 65행 — 비 오는 날의 강수확률이 0% 로 나갔다).
+                    rnSt = columns.last().toIntOrNull() ?: 0
                 )
             }
             .toList()
