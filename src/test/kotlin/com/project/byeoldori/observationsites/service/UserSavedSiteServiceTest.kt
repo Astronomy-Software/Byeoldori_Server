@@ -90,12 +90,12 @@ class UserSavedSiteServiceTest {
 
         service.toggleSite(me, SiteToggleRequest(siteId = 10, name = "임의", latitude = 1.0, longitude = 2.0))
 
-        verify(savedRepo, never()).findByUserAndCustomLatitudeAndCustomLongitude(me, 1.0, 2.0)
+        verify(savedRepo, never()).findAllByUserAndCustomLatitudeAndCustomLongitude(me, 1.0, 2.0)
     }
 
     @Test
     fun `임의 좌표 - 처음이면 이름·좌표를 담아 추가, 이름이 없으면 기본 이름`() {
-        `when`(savedRepo.findByUserAndCustomLatitudeAndCustomLongitude(me, 36.5, 127.5)).thenReturn(Optional.empty())
+        `when`(savedRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(me, 36.5, 127.5)).thenReturn(emptyList())
         saveReturnsArgument()
 
         val named = service.toggleSite(me, SiteToggleRequest(name = "뒷산", latitude = 36.5, longitude = 127.5))
@@ -116,13 +116,15 @@ class UserSavedSiteServiceTest {
     @Test
     fun `임의 좌표 - 같은 좌표가 이미 있으면 삭제`() {
         val existing = UserSavedSite(id = 8, user = me, customName = "뒷산", customLatitude = 36.5, customLongitude = 127.5)
-        `when`(savedRepo.findByUserAndCustomLatitudeAndCustomLongitude(me, 36.5, 127.5)).thenReturn(Optional.of(existing))
+        val duplicate = UserSavedSite(id = 9, user = me, customName = "뒷산", customLatitude = 36.5, customLongitude = 127.5)
+        // 더블탭으로 같은 좌표가 두 행 생긴 경우에도 예외 없이 전부 지운다
+        `when`(savedRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(me, 36.5, 127.5)).thenReturn(listOf(existing, duplicate))
 
         val res = service.toggleSite(me, SiteToggleRequest(latitude = 36.5, longitude = 127.5))
 
         assertThat(res.isSaved).isFalse()
         assertThat(res.savedSiteId).isNull()
-        verify(savedRepo).delete(existing)
+        verify(savedRepo).deleteAll(listOf(existing, duplicate))
     }
 
     @Test

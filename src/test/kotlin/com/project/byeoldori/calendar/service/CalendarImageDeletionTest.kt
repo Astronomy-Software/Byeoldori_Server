@@ -124,4 +124,21 @@ class CalendarImageDeletionTest @Autowired constructor(
         verify(storage).deleteImageByUrl(mine)
         verify(storage, never()).deleteImageByUrl(others)
     }
+
+    @Test
+    fun `시작 시각만 바꿔도 기존 종료보다 늦어지면 400 이다`() {
+        val me = user(7)
+        val e = em.persist(ObservationEvent(
+            userId = me.id, title = "관측",
+            startAt = LocalDateTime.of(2026, 10, 20, 21, 0), endAt = LocalDateTime.of(2026, 10, 20, 23, 0),
+        ))
+        em.flush()
+
+        assertThatThrownBy { service.update(me, e.id!!, UpdateEventRequest(startAt = LocalDateTime.of(2026, 10, 21, 1, 0))) }
+            .isInstanceOf(InvalidInputException::class.java)
+
+        // 종료보다 앞이면 그대로 바뀐다
+        val updated = service.update(me, e.id!!, UpdateEventRequest(startAt = LocalDateTime.of(2026, 10, 20, 22, 0)))
+        assertThat(updated.startAt).isEqualTo(LocalDateTime.of(2026, 10, 20, 22, 0))
+    }
 }
