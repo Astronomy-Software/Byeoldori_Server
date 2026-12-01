@@ -40,10 +40,11 @@ class UserSavedSiteService(
         }
         // 임의 장소(좌표) 토글
         else if (request.latitude != null && request.longitude != null) {
-            val savedSiteOpt = savedSiteRepo.findByUserAndCustomLatitudeAndCustomLongitude(user, request.latitude, request.longitude)
+            // 더블탭·재전송으로 같은 좌표가 두 행 생기면 단건 조회가 예외(500)를 내고 이후 토글이 계속 실패했다 → 전부 받아 전부 지운다
+            val savedSites = savedSiteRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(user, request.latitude, request.longitude)
 
-            return if (savedSiteOpt.isPresent) {
-                savedSiteRepo.delete(savedSiteOpt.get())
+            return if (savedSites.isNotEmpty()) {
+                savedSiteRepo.deleteAll(savedSites)
                 SiteToggleResponse(isSaved = false, savedSiteId = null)
             } else {
                 val newCustomSite = UserSavedSite(

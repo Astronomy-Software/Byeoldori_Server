@@ -137,7 +137,10 @@ class EducationProgramService(
             throw InvalidInputException("작성 중(DRAFT)이거나 검수 대기(PREVIEW) 상태에서만 수정할 수 있습니다.")
         }
 
-        req.title?.let { p.title = it }
+        req.title?.let {
+            if (it.isBlank()) throw InvalidInputException("제목은 비워 둘 수 없습니다.")
+            p.title = it
+        }
         req.subtitle?.let { p.subtitle = it }
         req.difficulty?.let { p.difficulty = it }
         req.targets?.let { p.targets = normalizeTargets(it) }

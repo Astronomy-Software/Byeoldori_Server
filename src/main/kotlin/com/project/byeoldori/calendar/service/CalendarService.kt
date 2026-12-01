@@ -118,10 +118,10 @@ class CalendarService(
         val startAtProcessed = req.startAt?.withSecond(0)?.withNano(0)
         val endAtProcessed = req.endAt?.withSecond(0)?.withNano(0)
 
-        req.endAt?.let {
-            val start = req.startAt ?: e.startAt
-            if (it.isBefore(start)) throw InvalidInputException(ErrorCode.INVALID_TIME_RANGE.message)
-        }
+        // 시작만 바꿔도 기존 종료보다 늦어질 수 있으므로, 바뀐 뒤의 시작·종료로 검사한다
+        val mergedStart = req.startAt ?: e.startAt
+        val mergedEnd = req.endAt ?: e.endAt
+        if (mergedEnd != null && mergedEnd.isBefore(mergedStart)) throw InvalidInputException(ErrorCode.INVALID_TIME_RANGE.message)
 
         req.title?.let { e.title = it }
         startAtProcessed?.let { e.startAt = it }

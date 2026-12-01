@@ -18,7 +18,8 @@ interface UserSavedSiteRepository : JpaRepository<UserSavedSite, Long> {
 
     fun findByUserAndSite(user: User, site: ObservationSite): Optional<UserSavedSite>
 
-    fun findByUserAndCustomLatitudeAndCustomLongitude(user: User, latitude: Double, longitude: Double): Optional<UserSavedSite>
+    // 임의 장소(site_id 가 NULL)는 UNIQUE(user_id, site_id) 가 걸리지 않아 같은 좌표가 여러 행일 수 있다 → 목록으로 받는다
+    fun findAllByUserAndCustomLatitudeAndCustomLongitude(user: User, latitude: Double, longitude: Double): List<UserSavedSite>
 
     fun deleteAllBySite_Id(siteId: Long)
 
