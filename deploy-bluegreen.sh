@@ -50,10 +50,61 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# 전환 전 확인(verify_new_color). 새 컨테이너가 남긴 TOMCAT_RUNTIME 줄(TomcatMultipartConfig.kt)이 기대한 값과
+# 같아야 전환한다. 기대하는 버전은 build.gradle.kts 에서 읽는다. 두 한도를 바꾸면 여기와 TomcatMultipartConfig.kt 를
+# 함께 바꾼다(bluegreen_test.sh 가 같은지 확인한다).
+WANT_PART_LIMITS="maxPartHeaderSize=1024 maxPartCount=25"
+CMD_TIMEOUT="${BG_CMD_TIMEOUT:-20}"   # docker 명령이 멈춰도 배포가 끝나게 한다(초)
+
+# 컨테이너 ID·이미지·실행 여부·재시작 횟수·시작 시각. 하나라도 바뀌면 처음 띄운 그 실행이 아니다.
+new_state() {
+  timeout "$CMD_TIMEOUT" docker inspect \
+    -f '{{.Id}} {{.Image}} running={{.State.Running}} restarts={{.RestartCount}} {{.State.StartedAt}}' "app-$NEW"
+}
+
+# 값이 없음·중복·불일치·형식 오류·명령 실패·시간 초과는 모두 실패(1)다. 정상 줄이 늦게 나오는 것만 잠시 기다린다.
+verify_new_color() {
+  local version want logs lines count=0 i state health
+  version=$(sed -nE 's/^extra\["tomcat\.version"\] = "([^"]*)"[[:space:]]*$/\1/p' build.gradle.kts) || return 1
+  if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "[BG] build.gradle.kts 에서 Tomcat 버전을 하나로 읽지 못함"; return 1
+  fi
+  want="TOMCAT_RUNTIME version=$version.0 $WANT_PART_LIMITS"
+  for ((i = 1; i <= ${BG_RUNTIME_TRIES:-6}; i++)); do
+    # 컨테이너 이름이 아니라 처음 기록한 ID 와 시작 시각으로 읽어, 예전 컨테이너나 예전 실행의 로그를 쓰지 않는다.
+    logs=$(timeout "$CMD_TIMEOUT" docker logs --since "$NEW_STARTED" "$NEW_ID" 2>&1) \
+      || { echo "[BG] 새 컨테이너 로그를 읽지 못함"; return 1; }
+    lines=$(grep -oE 'TOMCAT_RUNTIME[^"]*' <<< "$logs" || true)
+    count=$(grep -c . <<< "$lines" || true)
+    [ "$count" = "0" ] || break
+    sleep 5
+  done
+  if [ "$count" != "1" ] || [ "$lines" != "$want" ]; then
+    echo "[BG] Tomcat 확인 실패(줄 ${count}개). 기대: $want / 실제: ${lines:-없음}"; return 1
+  fi
+  health=$(curl -sf --max-time 10 "http://127.0.0.1:$PORT/actuator/health") || health=""
+  if [[ "$health" != *'"status":"UP"'* ]]; then
+    echo "[BG] 전환 직전 상태 확인 실패"; return 1
+  fi
+  # 로그와 상태를 확인하는 동안 컨테이너가 바뀌거나 다시 시작하지 않았는지 마지막에 본다.
+  state=$(new_state) || { echo "[BG] 새 컨테이너 상태를 읽지 못함"; return 1; }
+  if [ "$state" != "$NEW_STATE" ]; then
+    echo "[BG] 새 컨테이너가 바뀌었거나 다시 시작함. 처음: $NEW_STATE / 지금: $state"; return 1
+  fi
+  echo "[BG] 전환 전 확인: $lines"
+}
+
 docker compose -f docker-compose.oci.yml -f docker-compose.bluegreen.yml build app-$NEW
 docker rm -f app-$NEW 2>/dev/null || true
 [ "$NEW" = "blue" ] && docker rm -f app 2>/dev/null || true   # 구 단일컨테이너(8080) 정리
 docker compose -f docker-compose.oci.yml -f docker-compose.bluegreen.yml up -d --no-deps app-$NEW
+# 지금 띄운 컨테이너를 기록한다. 전환 전 확인은 이 실행만 본다.
+NEW_STATE=$(new_state)
+read -r NEW_ID NEW_IMAGE NEW_RUNNING NEW_RESTARTS NEW_STARTED <<< "$NEW_STATE"
+echo "[BG] 새 컨테이너 id=$NEW_ID image=$NEW_IMAGE $NEW_RUNNING $NEW_RESTARTS started=$NEW_STARTED"
+if [ -z "$NEW_STARTED" ] || [ "$NEW_RUNNING $NEW_RESTARTS" != "running=true restarts=0" ]; then
+  echo "[BG] 새 컨테이너 정보를 읽지 못했거나 처음 실행 상태가 아님 — 전환 안 함(기존 유지)"; exit 1
+fi
 # arm64 느린 기동 대비 6분(72×5s) 게이트. mail 은 health 에서 제외되어 있으므로
 # 이 UP 은 실제 서비스 준비 완료를 뜻한다.
 for i in $(seq 1 72); do
@@ -62,8 +113,10 @@ for i in $(seq 1 72); do
 done
 [ "${OK:-}" = "1" ] || { echo "[BG] health FAIL — 전환 안 함(기존 유지)"; exit 1; }
 # 초단기·단기 예보는 컨테이너 메모리에만 있어 새 색은 기동 직후 비어 있다. 바로 전환하고 구 색을 내리면
-# 첫 적재(기상청 호출 수백 번)가 끝날 때까지 예보가 빈 채로 서비스된다. warm 그룹이 UP(적재 완료)이
-# 될 때까지 기다리되, 기상청 장애로 적재가 안 끝나도 배포가 막히지 않게 상한(기본 5분=60×5s)이 지나면 경고만 남기고 전환한다.
+# 첫 적재(기상청 호출 수백 번)가 끝날 때까지 예보가 빈 채로 서비스된다. 그래서 warm 그룹이 UP(적재 완료)이
+# 될 때까지 기다리고, 상한(기본 5분=60×5s) 안에 안 되면 전환하지 않는다(예보가 들어 있는 구 색이 계속 서비스).
+# 보통은 Redis 스냅샷을 올려 바로 UP 이 된다. 스냅샷이 없고 기상청도 장애일 때 배포가 꼭 필요하면
+# VM 에서 BG_ALLOW_COLD=1 bash deploy-bluegreen.sh 로 예보가 빈 채 전환한다.
 # 서비스 중인 색이 없으면(첫 배포) 기다릴 이유가 없다.
 if [ "$OLD" != "none" ]; then
   WARM=0
@@ -71,9 +124,16 @@ if [ "$OLD" != "none" ]; then
     if curl -sf http://127.0.0.1:$PORT/actuator/health/warm | grep -q "\"status\":\"UP\""; then WARM=1; break; fi
     sleep 5
   done
-  [ "$WARM" = "1" ] && echo "[BG] 예보 캐시 적재 확인" \
-    || echo "[BG] 경고: 예보 캐시 적재를 상한 안에 확인 못 함 — 그대로 전환(적재되면 자동 복구). 원인: docker logs app-$NEW"
+  if [ "$WARM" = "1" ]; then
+    echo "[BG] 예보 캐시 적재 확인"
+  elif [ "${BG_ALLOW_COLD:-}" = "1" ]; then
+    echo "[BG] 경고: 예보 캐시 적재를 상한 안에 확인 못 함 — BG_ALLOW_COLD=1 이라 그대로 전환. 원인: docker logs app-$NEW"
+  else
+    echo "[BG] 예보 캐시 적재를 상한 안에 확인 못 함 — 전환 안 함(기존 유지). 원인: docker logs app-$NEW"
+    exit 1
+  fi
 fi
+verify_new_color || { echo "[BG] 전환 전 확인 FAIL — 전환 안 함(기존 유지)"; exit 1; }
 # 여기부터는 nginx 설정을 건드리므로 새 색을 자동으로 내리지 않는다(내리면 upstream 이 죽은 포트를 가리킬 수 있음).
 sudo rm -f "$UPSTREAM_CONF.bak"
 [ -f "$UPSTREAM_CONF" ] && sudo cp -p "$UPSTREAM_CONF" "$UPSTREAM_CONF.bak"
