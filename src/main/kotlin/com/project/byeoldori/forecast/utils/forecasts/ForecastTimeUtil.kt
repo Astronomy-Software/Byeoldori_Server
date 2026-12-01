@@ -64,71 +64,28 @@ object ForecastTimeUtil {
             .toList()
     }
 
-    fun getTMFCTimeForShort(): String {
-        val current = LocalDateTime.now()
+    // 단기예보 발표 시각. 가장 최근에 지난 발표를 쓴다
+    private val SHORT_ISSUE_HOURS = setOf(2, 5, 8, 11, 14, 17, 20, 23)
 
-        // 패턴 시간(2,5,8,11,14,17,20,23)
-        val patternHours = setOf(2, 5, 8, 11, 14, 17, 20, 23)
+    private fun latestShortIssue(now: LocalDateTime): LocalDateTime =
+        generateSequence(now.withMinute(0).withSecond(0).withNano(0)) { it.minusHours(1) }
+            .first { it.hour in SHORT_ISSUE_HOURS }
 
-        // 1) 분/초/나노초를 0으로 맞춤 (정시 기준)
-        var dateTime = current
-            .withMinute(0)
-            .withSecond(0)
-            .withNano(0)
+    fun getTMFCTimeForShort(now: LocalDateTime = LocalDateTime.now()): String =
+        latestShortIssue(now).format(shortFormatter)
 
-        // 2) "가장 가까운" 패턴 시각으로 이동
-        //    - 현재 시각의 시(hour)가 patternHours에 없다면, 1시간씩 더하며 맞춤
-        while (dateTime.hour !in patternHours) {
-            dateTime = dateTime.minusHours(1)
-        }
-
-        // 3) 포맷팅하여 반환
-        return dateTime.format(shortFormatter)
-    }
-
-    fun getTMEFTimesForShortForecast(): List<String> {
-        // 현재 시각
-        var now = LocalDateTime.now()
-        val patternHours = setOf(2, 5, 8, 11, 14, 17, 20, 23)
-
-        // 1) 분(MM)이 0이 아니라면 다음 정시로 맞춤
-        if (now.minute != 0) {
-            now = now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
-        } else {
-            // 이미 정각이라면, 초/나노초만 0으로 맞춤
-            now = now.withSecond(0).withNano(0)
-        }
-
-        // 2) 가장 가까운 패턴 시각(2,5,8,11,14,17,20,23)을 찾을 때까지 1시간씩 증가
-        while (now.hour !in patternHours) {
-            now = now.minusHours(1)
-        }
-
-        // 3) 패턴에 따라 종료 시각 결정
-        val set1 = setOf(2, 5, 8, 11, 14)   // +2일 자정
-        val set2 = setOf(17, 20, 23)       // +3일 자정
-
-        val endDateTime = if (now.hour in set1) {
-            now.toLocalDate().plusDays(3).atStartOfDay()
-        } else {
-            now.toLocalDate().plusDays(4).atStartOfDay()
-        }
-
-        // ─────────────────────────────────────────────────────
-        //        // 4) 1시간 후부터 리스트 생성
-        // ─────────────────────────────────────────────────────
-        // now가 "가장 가까운 패턴 시각"이므로, 거기서 +1시간 한 시점부터 시작
-        var temp = now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
-
-        // 결과 리스트
-        val result = mutableListOf<LocalDateTime>()
-
-        // endDateTime까지 1시간 간격으로 추가
-        while (!temp.isAfter(endDateTime)) {
-            result.add(temp)
-            temp = temp.plusHours(1)
-        }
-
-        return result.map { it.format(shortFormatter) }
+    /**
+     * 단기예보 요청 시각: 발표 1시간 뒤부터 1시간 간격. 02~14시 발표는 +3일 자정, 17~23시 발표는 +4일 자정까지.
+     * 반드시 [getTMFCTimeForShort] 와 같은 발표를 기준으로 한다. 예전에는 분이 0 이 아니면 다음 정시로 올림해서,
+     * 발표 직전 시간대(예: 16:30)에는 14시 발표에 17시 발표의 목록을 요청했다. 그러면 첫 몇 시각이 빠지고,
+     * 제공하지 않는 시각은 값이 모두 0 인 격자로 왔다(2026-12-01 14시 발표의 12/4 23시로 확인).
+     */
+    fun getTMEFTimesForShortForecast(now: LocalDateTime = LocalDateTime.now()): List<String> {
+        val issue = latestShortIssue(now)
+        val end = issue.toLocalDate().plusDays(if (issue.hour <= 14) 3 else 4).atStartOfDay()
+        return generateSequence(issue.plusHours(1)) { it.plusHours(1) }
+            .takeWhile { !it.isAfter(end) }
+            .map { it.format(shortFormatter) }
+            .toList()
     }
 }

@@ -78,6 +78,20 @@ class TmefIncompleteGridTest {
     }
 
     @Test
+    fun `값이 모두 0 인 격자(제공하지 않는 시각)는 예보로 쓰지 않는다`() {
+        value = "0.0"
+        badTmef = "none"
+        badShortTmef = "none"
+        val ultra = UltraGridForecastService(weatherData, store(), KmaReachability())
+        ultra.updateAllUltraTMEFData("202611060230", ultraTmefs).block()
+        assertThat(ultra.getDataCount()).isZero()
+
+        val short = ShortGridForecastService(weatherData, store(), KmaReachability())
+        short.updateAllShortTMEFData("2026110602", shortTmefs).block()
+        assertThat(short.getDataCount()).isZero()
+    }
+
+    @Test
     fun `단기에서 이번 주기에 못 받은 시각은 직전 값을 유지한다`() {
         val short = ShortGridForecastService(weatherData, store(), KmaReachability())
         badShortTmef = "none"
