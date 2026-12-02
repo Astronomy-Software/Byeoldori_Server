@@ -50,6 +50,30 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# 되돌리기용: 새 이미지를 만들기 전에 서비스 중인 색의 이미지에 태그(previous, prev-<UTC 시각>)를 남긴다.
+# 빌드가 byeoldori-server:local 태그를 새 이미지로 옮기면 이전 이미지는 태그가 없어지고, 배포 뒤 image prune 에
+# 지워져 빠르게 되돌릴 수 없었다. prev-* 는 최근 2개만 남겨(previous 와 겹침) 디스크가 늘지 않게 한다.
+# 실패해도 배포는 막지 않는다(되돌리기는 revert 재배포로 할 수 있다).
+APP_REPO="${BG_APP_REPO:-byeoldori-server}"
+keep_previous_image() {
+  local img stamp
+  [ "$OLD" != "none" ] || return 0
+  img=$(docker inspect -f '{{.Image}}' "app-$OLD" 2>/dev/null || true)
+  if [ -z "$img" ] || ! docker image inspect "$img" >/dev/null 2>&1; then
+    echo "[BG] 경고: app-$OLD 의 이미지를 찾지 못해 이전 이미지 태그를 남기지 못함(되돌리기는 revert 재배포)"
+    return 0
+  fi
+  stamp=$(date -u +%Y%m%d%H%M%S)
+  if ! docker tag "$img" "$APP_REPO:previous" || ! docker tag "$img" "$APP_REPO:prev-$stamp"; then
+    echo "[BG] 경고: 이전 이미지 태그를 남기지 못함(되돌리기는 revert 재배포)"
+    return 0
+  fi
+  docker images "$APP_REPO" --format '{{.Tag}}' 2>/dev/null | grep -E '^prev-[0-9]{14}$' | sort -r | tail -n +3 \
+    | while read -r t; do docker rmi "$APP_REPO:$t" >/dev/null 2>&1 || true; done || true
+  echo "[BG] 이전 이미지 보존: $APP_REPO:previous (prev-$stamp)"
+}
+keep_previous_image
+
 docker compose -f docker-compose.oci.yml -f docker-compose.bluegreen.yml build app-$NEW
 docker rm -f app-$NEW 2>/dev/null || true
 [ "$NEW" = "blue" ] && docker rm -f app 2>/dev/null || true   # 구 단일컨테이너(8080) 정리

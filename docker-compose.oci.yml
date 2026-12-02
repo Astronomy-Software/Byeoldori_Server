@@ -8,7 +8,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: byeoldori-server:local
+    # 배포는 늘 byeoldori-server:local 로 빌드한다. APP_IMAGE 는 scripts/rollback-previous.sh 가 이전 이미지로 띄울 때만 쓴다.
+    image: ${APP_IMAGE:-byeoldori-server:local}
     container_name: app
     # always 면 배포 때 docker stop 한 구 색이 VM 재부팅·docker 재시작 후 되살아나 두 색이 함께 돈다.
     # unless-stopped 는 수동 정지한 컨테이너를 꺼진 채로 둔다(블루-그린 app-blue/green 이 extends 로 물려받음).

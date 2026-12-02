@@ -18,6 +18,11 @@ setup() {   # $1: upstream 포트(없으면 파일 없음), $2: active 파일 �
 echo "$*" >> "$FAKE_LOG/docker.log"
 # 빌드가 오래 걸리는 상황(그 사이 SSH 가 끊김). 가짜 sleep 이 PATH 앞에 있어 진짜 sleep 경로를 받는다.
 case "$*" in *" build "*) [ -n "${FAKE_BUILD_DELAY:-}" ] && "$REAL_SLEEP" "$FAKE_BUILD_DELAY" ;; esac
+# 서비스 중인 색의 이미지 ID(없으면 빈 출력)와 레포의 태그 목록
+case "$*" in
+  "inspect -f {{.Image}} app-"*) [ -n "${FAKE_IMAGE_ID:-}" ] && echo "$FAKE_IMAGE_ID" ;;
+  "images "*) for t in ${FAKE_TAGS:-}; do echo "$t"; done ;;
+esac
 exit 0
 EOF
   cat > "$T/bin/sudo" <<'EOF'
@@ -164,7 +169,35 @@ set -e
 check "실패 코드(전환하지 않음)" '[ "$RC" -ne 0 ]'
 check "새 색(green) 정지" 'grep -q "^stop app-green" "$T/docker.log"'
 check "upstream 이 8080 유지" '[ "$(upstream_port)" = "8080" ]'
-check "구 색(blue)은 정지하지 않음" '! grep -q "app-blue" "$T/docker.log"'
+check "구 색(blue)은 정지·삭제하지 않음" '! grep -qE "^(stop|rm|update)[^|]*app-blue" "$T/docker.log"'
+rm -rf "$T"
+
+echo "[12] 새 이미지를 만들기 전에 서비스 중인 색의 이미지에 previous·prev-시각 태그를 남기고, prev-* 는 최근 2개만 둔다"
+setup 8080 blue
+FAKE_IMAGE_ID=sha256:aaa FAKE_TAGS="local previous prev-20261202000000 prev-20261201000000 prev-20261130000000" run_bg
+check "성공 코드" '[ "$RC" -eq 0 ]'
+check "서비스 중인 blue 의 이미지를 물어본다" 'grep -q "^inspect -f {{.Image}} app-blue" "$T/docker.log"'
+check "previous 태그" 'grep -q "^tag sha256:aaa byeoldori-server:previous" "$T/docker.log"'
+check "prev-시각 태그" 'grep -qE "^tag sha256:aaa byeoldori-server:prev-[0-9]{14}$" "$T/docker.log"'
+check "태그가 빌드보다 먼저" '[ "$(grep -n "^tag .*:previous" "$T/docker.log" | cut -d: -f1)" -lt "$(grep -n " build app-green" "$T/docker.log" | cut -d: -f1)" ]'
+check "오래된 prev 태그만 지움" 'grep -q "^rmi byeoldori-server:prev-20261130000000" "$T/docker.log" && ! grep -qE "^rmi byeoldori-server:(prev-2026120[12]|previous|local)" "$T/docker.log"'
+check "보존 안내" 'grep -q "이전 이미지 보존: byeoldori-server:previous" "$T/out.log"'
+rm -rf "$T"
+
+echo "[13] 서비스 중인 색의 이미지를 못 찾아도 경고만 남기고 배포한다"
+setup 8080 blue
+run_bg
+check "성공 코드" '[ "$RC" -eq 0 ]'
+check "태그를 남기지 않음" '! grep -q "^tag " "$T/docker.log"'
+check "경고 출력" 'grep -q "이전 이미지 태그를 남기지 못함" "$T/out.log"'
+check "upstream 이 8081" '[ "$(upstream_port)" = "8081" ]'
+rm -rf "$T"
+
+echo "[14] 첫 배포(서비스 중인 색 없음)는 이전 이미지를 찾지 않는다"
+setup "" ""
+FAKE_IMAGE_ID=sha256:aaa run_bg
+check "성공 코드" '[ "$RC" -eq 0 ]'
+check "inspect·tag 없음" '! grep -qE "^(inspect -f|tag) " "$T/docker.log"'
 rm -rf "$T"
 
 [ "$FAILS" -eq 0 ] && echo "bluegreen_test: 모두 통과" || { echo "bluegreen_test: 실패 $FAILS 건"; exit 1; }
