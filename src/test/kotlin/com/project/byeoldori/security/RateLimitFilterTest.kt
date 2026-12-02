@@ -22,7 +22,8 @@ import java.time.Duration
 class RateLimitFilterTest {
 
     private val redis = mock(StringRedisTemplate::class.java)
-    private val filter = RateLimitFilter(redis, ObjectMapper(), ClientIpResolver("test-proxy-secret"))
+    private val jwt = JwtUtil("test-secret-key-for-unit-tests-1234567890", 3_600_000, 1_209_600_000)
+    private val filter = RateLimitFilter(redis, ObjectMapper(), ClientIpResolver("test-proxy-secret"), jwt)
 
     private fun login(ip: String): MockHttpServletResponse {
         val req = MockHttpServletRequest("POST", "/auth/login").apply { remoteAddr = ip }
@@ -143,5 +144,88 @@ class RateLimitFilterTest {
         filter.doFilter(req, res, MockFilterChain())
         assertThat(res.status).isEqualTo(200)
         verify(redis, never()).opsForValue()
+    }
+
+    // ── 토큰 재발급은 refresh 토큰(해시)별로 센다 ──
+
+    private val counts = mutableMapOf<String, Long>()
+    private fun countByKey() {
+        `when`(redis.execute(eq(RateLimitFilter.INCR_WITH_TTL), org.mockito.ArgumentMatchers.anyList(), eq("60")))
+            .thenAnswer { inv -> val k = inv.getArgument<List<String>>(1)[0]; counts.merge(k, 1L, Long::plus) }
+    }
+
+    private fun tokenBody(token: String) = "{\"refreshToken\":\"" + token + "\"}"
+
+    private fun reissue(ip: String, bodyToken: String? = null, cookieToken: String? = null, chain: MockFilterChain = MockFilterChain()): Int {
+        val req = MockHttpServletRequest("POST", "/auth/token").apply {
+            remoteAddr = ip
+            if (bodyToken != null) { contentType = "application/json"; setContent(tokenBody(bodyToken).toByteArray()) }
+            if (cookieToken != null) setCookies(jakarta.servlet.http.Cookie("refreshToken", cookieToken))
+        }
+        val res = MockHttpServletResponse()
+        filter.doFilter(req, res, chain)
+        return res.status
+    }
+
+    @Test
+    fun `같은 IP 라도 refresh 토큰이 다르면 한도를 따로 쓴다(공용 IP 사용자가 서로 막지 않는다)`() {
+        countByKey()
+        val a = jwt.generateRefreshToken("a@test.com")
+        val b = jwt.generateRefreshToken("b@test.com")
+        repeat(30) { assertThat(reissue("100.64.0.1", bodyToken = a)).isEqualTo(200) }
+        assertThat(reissue("100.64.0.1", bodyToken = a)).isEqualTo(429)
+        assertThat(reissue("100.64.0.1", bodyToken = b)).isEqualTo(200)   // 같은 IP, 다른 토큰
+    }
+
+    @Test
+    fun `같은 refresh 토큰은 IP 가 바뀌어도 30번까지다`() {
+        countByKey()
+        val a = jwt.generateRefreshToken("a@test.com")
+        repeat(30) { i -> assertThat(reissue("10.9.0." + (i + 1), bodyToken = a)).isEqualTo(200) }
+        assertThat(reissue("10.9.1.1", bodyToken = a)).isEqualTo(429)
+    }
+
+    @Test
+    fun `웹의 쿠키 토큰도 토큰별로 세고, 쿠키가 본문보다 먼저다`() {
+        countByKey()
+        val web = jwt.generateRefreshToken("w@test.com")
+        val app = jwt.generateRefreshToken("p@test.com")
+        reissue("10.8.0.1", bodyToken = app, cookieToken = web)
+        assertThat(counts.keys).containsExactly("rate:/auth/token:rt:" + com.project.byeoldori.user.utils.TokenHasher.sha256Hex(web))
+    }
+
+    @Test
+    fun `토큰이 없거나 서명이 틀리거나 access 토큰이면 IP 로 센다(아무 문자열로 한도를 피할 수 없다)`() {
+        countByKey()
+        reissue("10.7.0.1")
+        reissue("10.7.0.1", bodyToken = "not-a-jwt")
+        reissue("10.7.0.1", bodyToken = JwtUtil("other-secret-key-for-forging-123456789", 3_600_000, 1_209_600_000).generateRefreshToken("x@test.com"))
+        reissue("10.7.0.1", bodyToken = jwt.generateAccessToken("x@test.com"))
+        assertThat(counts).containsExactlyEntriesOf(mapOf("rate:/auth/token:10.7.0.1" to 4L))
+    }
+
+    @Test
+    fun `Redis 키에 토큰 원문이 남지 않고, 다음 단계(컨트롤러)는 같은 본문을 읽는다`() {
+        countByKey()
+        val a = jwt.generateRefreshToken("a@test.com")
+        val chain = MockFilterChain()
+        reissue("10.6.0.1", bodyToken = a, chain = chain)
+
+        assertThat(counts.keys.single()).doesNotContain(a).matches("rate:/auth/token:rt:[0-9a-f]{64}")
+        val passed = chain.request as jakarta.servlet.http.HttpServletRequest
+        assertThat(String(passed.inputStream.readAllBytes())).isEqualTo(tokenBody(a))
+        assertThat(passed.contentLength).isEqualTo(tokenBody(a).toByteArray().size)
+    }
+
+    @Test
+    fun `다른 경로의 본문은 읽지 않는다`() {
+        countByKey()
+        val req = MockHttpServletRequest("POST", "/auth/login").apply {
+            remoteAddr = "10.5.0.1"; contentType = "application/json"; setContent(tokenBody("x").toByteArray())
+        }
+        val chain = MockFilterChain()
+        filter.doFilter(req, MockHttpServletResponse(), chain)
+        assertThat(chain.request).isSameAs(req)
+        assertThat(counts.keys).containsExactly("rate:/auth/login:10.5.0.1")
     }
 }
