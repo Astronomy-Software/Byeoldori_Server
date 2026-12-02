@@ -338,13 +338,8 @@ class UserService(
         val newUrl = storage.storeImage(image)
         user.profileImageUrl = newUrl
 
-        if (!oldUrl.isNullOrBlank() && oldUrl.startsWith(publicBaseUrl.trimEnd('/'))) {
-            try {
-                storage.deleteImageByUrl(oldUrl)
-            } catch (e: Exception) {
-                log.warn("이전 프로필 이미지 삭제 실패: {}", e.message)
-            }
-        }
+        // 이전 파일은 커밋이 성공한 뒤에 지운다. 먼저 지우면 이후 롤백될 때 DB 는 이전 URL 을 가리키는데 파일만 없어진다.
+        if (oldUrl != newUrl) deleteOwnProfileImageAfterCommit(oldUrl, "이전 프로필 이미지 삭제 실패")
         return newUrl
     }
 
@@ -382,13 +377,13 @@ class UserService(
     // 탈퇴한 사용자의 프로필 사진(얼굴일 수 있는 PII)이 /files 공개 URL 로 계속 열리지 않게 실제 파일도 지운다.
     // 우리 저장소 파일(publicBaseUrl)만 대상(소셜 프로필 사진 같은 외부 URL 은 건드리지 않음),
     // 롤백되면 파일만 사라지지 않도록 커밋이 성공한 뒤에 지운다.
-    private fun deleteOwnProfileImageAfterCommit(url: String?) {
+    private fun deleteOwnProfileImageAfterCommit(url: String?, failMessage: String = "탈퇴 회원 프로필 이미지 삭제 실패") {
         if (url.isNullOrBlank() || !url.startsWith(publicBaseUrl.trimEnd('/'))) return
         val delete = {
             try {
                 storage.deleteImageByUrl(url)
             } catch (e: Exception) {
-                log.warn("탈퇴 회원 프로필 이미지 삭제 실패: {}", e.message)
+                log.warn("{}: {}", failMessage, e.message)
             }
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
