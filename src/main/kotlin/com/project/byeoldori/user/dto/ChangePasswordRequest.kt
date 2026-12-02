@@ -1,7 +1,6 @@
 package com.project.byeoldori.user.dto
 
 import jakarta.validation.constraints.NotBlank
-import jakarta.validation.constraints.Pattern
 import jakarta.validation.constraints.Size
 
 data class ChangePasswordRequest(
@@ -9,10 +8,9 @@ data class ChangePasswordRequest(
     @com.fasterxml.jackson.annotation.JsonAlias("temporaryPassword")
     val currentPassword: String,
 
-    // 새 비밀번호 정책: 8~64자, 대소문자/숫자/특수문자 각 1개 이상 포함
+    // 새 비밀번호 정책은 가입·재설정과 같은 PasswordValidator 로 서비스에서 검사한다(여기서 따로 정하면 규칙이 갈라진다)
     @field:NotBlank
-    @field:Pattern(regexp = "^(?=.*[A-Za-z])(?=.*\\d)(?=.*[@$!%*#?&])[A-Za-z\\d@$!%*#?&]{8,64}$",
-        message = "비밀번호는 8자 이상이고, 영문자, 숫자, 특수문자를 각각 1개 이상 포함해야 합니다.")
+    @field:Size(max = 64)
     val newPassword: String,
 
     // 새 비밀번호 재입력(확인)

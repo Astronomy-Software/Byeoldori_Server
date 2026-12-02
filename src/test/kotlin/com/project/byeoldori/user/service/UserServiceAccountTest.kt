@@ -197,6 +197,52 @@ class UserServiceAccountTest {
         }
     }
 
+    @Test
+    fun `프로필 사진을 바꾸면 이전 파일은 커밋이 성공한 뒤에 지우고, 롤백되면 지우지 않는다`() {
+        val old = "http://localhost:8080/files/2026/10/20/old.png"
+        val new = "http://localhost:8080/files/2026/12/02/new.png"
+        val image = org.springframework.mock.web.MockMultipartFile("image", "a.png", "image/png", byteArrayOf(1, 2, 3))
+        `when`(storage.storeImage(image)).thenReturn(new)
+
+        val me = user(id = 42).apply { profileImageUrl = old }
+        `when`(currentUserResolver.getUser()).thenReturn(me)
+        TransactionSynchronizationManager.initSynchronization()
+        try {
+            assertThat(service.updateProfileImage(image)).isEqualTo(new)
+            assertThat(me.profileImageUrl).isEqualTo(new)
+            verify(storage, never()).deleteImageByUrl(old)          // 커밋 전에는 지우지 않는다
+
+            TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCommit() }
+            verify(storage).deleteImageByUrl(old)
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization()
+        }
+
+        // 롤백: afterCommit 이 불리지 않으면 이전 파일은 그대로다
+        val other = user(id = 43).apply { profileImageUrl = "http://localhost:8080/files/2026/10/20/keep.png" }
+        `when`(currentUserResolver.getUser()).thenReturn(other)
+        TransactionSynchronizationManager.initSynchronization()
+        try {
+            service.updateProfileImage(image)
+            TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK) }
+            verify(storage, never()).deleteImageByUrl("http://localhost:8080/files/2026/10/20/keep.png")
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization()
+        }
+    }
+
+    @Test
+    fun `프로필 사진을 바꿀 때 이전 사진이 외부 URL 이면 지우지 않는다`() {
+        val image = org.springframework.mock.web.MockMultipartFile("image", "a.png", "image/png", byteArrayOf(1))
+        `when`(storage.storeImage(image)).thenReturn("http://localhost:8080/files/2026/12/02/n.png")
+        val me = user(id = 44).apply { profileImageUrl = "https://k.kakaocdn.net/dn/abc/profile.jpg" }
+        `when`(currentUserResolver.getUser()).thenReturn(me)
+
+        service.updateProfileImage(image)   // 트랜잭션 동기화가 없으면 바로 실행되는 경로
+
+        verify(storage, never()).deleteImageByUrl(anyString())
+    }
+
     // ── 가입 ──
 
     private fun signupReq(email: String = "new@gmail.com", password: String = "Passw0rd!", name: String = "새사람") =
@@ -387,5 +433,25 @@ class UserServiceAccountTest {
             .isInstanceOf(InvalidInputException::class.java)
         assertThatThrownBy { service.login(LoginRequestDto("new@gmail.com", "right")) }
             .isInstanceOf(ForbiddenException::class.java)
+    }
+
+    // ── 비밀번호 변경 ──
+
+    @Test
+    fun `비밀번호 변경은 가입과 같은 규칙을 쓴다(가입에서 허용한 - 도 허용, 특수문자 없으면 400)`() {
+        val me = user(id = 50)
+        `when`(currentUserResolver.getUser()).thenReturn(me)
+        `when`(passwordEncoder.matches("Current1!", "hash")).thenReturn(true)
+        `when`(passwordEncoder.encode("Abcd1234-")).thenReturn("newhash")
+
+        service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd1234-", "Abcd1234-"))
+        assertThat(me.passwordHash).isEqualTo("newhash")
+
+        val other = user(id = 51)
+        `when`(currentUserResolver.getUser()).thenReturn(other)
+        assertThatThrownBy {
+            service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd12345", "Abcd12345"))
+        }.isInstanceOf(InvalidInputException::class.java)
+        assertThat(other.passwordHash).isEqualTo("hash")
     }
 }
