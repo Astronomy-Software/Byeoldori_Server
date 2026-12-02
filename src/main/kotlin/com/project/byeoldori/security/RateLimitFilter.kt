@@ -36,6 +36,11 @@ class RateLimitFilter(
         "/auth/google"                  to RateRule(10,  Duration.ofMinutes(1)),
         "/auth/kakao"                   to RateRule(10,  Duration.ofMinutes(1)),
         "/auth/naver"                   to RateRule(10,  Duration.ofMinutes(1)),
+        // 토큰 재발급: 정상 클라이언트는 액세스 토큰 만료(1시간) 때만 부른다. 여러 탭·기기를 감안해 넉넉히 둔다.
+        "/auth/token"                   to RateRule(30,  Duration.ofMinutes(1)),
+        "/auth/password/reset-confirm"  to RateRule(10,  Duration.ofMinutes(1)),
+        // 비밀번호 변경은 현재 비밀번호를 확인하므로, 액세스 토큰만 가진 사람이 현재 비밀번호를 대입하지 못하게 좁힌다.
+        "/users/password-change"        to RateRule(5,   Duration.ofMinutes(10)),
     )
 
     override fun doFilterInternal(

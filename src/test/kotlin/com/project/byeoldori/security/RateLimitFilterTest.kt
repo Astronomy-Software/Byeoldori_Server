@@ -46,6 +46,34 @@ class RateLimitFilterTest {
     }
 
     @Test
+    fun `토큰 재발급·비밀번호 재설정 확인·비밀번호 변경에도 IP별 한도가 있다`() {
+        fun limitOf(method: String, path: String, window: String, ip: String): Int {
+            var count = 0L
+            `when`(redis.execute(eq(RateLimitFilter.INCR_WITH_TTL), eq(listOf("rate:$path:$ip")), eq(window)))
+                .thenAnswer { ++count }
+            var ok = 0
+            while (ok < 100) {
+                val res = MockHttpServletResponse()
+                filter.doFilter(MockHttpServletRequest(method, path).apply { remoteAddr = ip }, res, MockFilterChain())
+                if (res.status == 429) break
+                ok++
+            }
+            return ok
+        }
+        assertThat(limitOf("POST", "/auth/token", "60", "10.0.0.1")).isEqualTo(30)
+        assertThat(limitOf("POST", "/auth/password/reset-confirm", "60", "10.0.0.2")).isEqualTo(10)
+        assertThat(limitOf("PATCH", "/users/password-change", "600", "10.0.0.3")).isEqualTo(5)
+    }
+
+    @Test
+    fun `규칙이 없는 경로는 Redis 를 부르지 않는다`() {
+        val res = MockHttpServletResponse()
+        filter.doFilter(MockHttpServletRequest("GET", "/users/me").apply { remoteAddr = "10.0.0.9" }, res, MockFilterChain())
+        assertThat(res.status).isEqualTo(200)
+        verify(redis, never()).execute(eq(RateLimitFilter.INCR_WITH_TTL), org.mockito.ArgumentMatchers.anyList(), anyString())
+    }
+
+    @Test
     fun `스크립트는 TTL 이 없을 때마다 EXPIRE 를 다시 걸어 TTL 없는 키도 복구한다`() {
         val script = RateLimitFilter.INCR_WITH_TTL.scriptAsString
         assertThat(script).contains("redis.call('INCR', KEYS[1])")
