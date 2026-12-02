@@ -130,16 +130,29 @@ class ForecastIssueTimeTest {
     }
 
     @Test
-    fun `초단기가 모두 지난 시각이면 초단기는 비고 단기만 남는다`() {
+    fun `초단기가 모두 지난 시각이면 가장 최근 1개만 남긴다(앱의 현재 날씨가 비지 않게)`() {
         `when`(ultraSvc.getAllUltraTMEFDataForCell(anyInt(), anyInt())).thenReturn(
-            listOf("202612020900", "202612021000").map(::ultra)
+            listOf("202612021000", "202612020900", "202612021100").map(::ultra)
         )
         `when`(shortSvc.getAllShortTMEFDataForCell(anyInt(), anyInt())).thenReturn(listOf(short("202612021300")))
         `when`(midSvc.findBySiRegId(anyString())).thenReturn(emptyList())
 
         val res = service.getForecastDataByLocation(37.5665, 126.978, LocalDateTime.of(2026, 12, 2, 12, 41))
 
-        assertThat(res.ultraForecastResponse).isEmpty()
+        assertThat(res.ultraForecastResponse.map { it.tmef }).containsExactly("202612021100")
+        assertThat(res.ultraForecastResponse.single().tmfc).isEqualTo("202612020830")
         assertThat(res.shortForecastResponse.map { it.tmef }).containsExactly("202612021300")
+    }
+
+    @Test
+    fun `초단기가 아예 없으면 빈 목록이다`() {
+        `when`(ultraSvc.getAllUltraTMEFDataForCell(anyInt(), anyInt())).thenReturn(emptyList())
+        `when`(shortSvc.getAllShortTMEFDataForCell(anyInt(), anyInt())).thenReturn(emptyList())
+        `when`(midSvc.findBySiRegId(anyString())).thenReturn(emptyList())
+
+        val res = service.getForecastDataByLocation(37.5665, 126.978, LocalDateTime.of(2026, 12, 2, 12, 41))
+
+        assertThat(res.ultraForecastResponse).isEmpty()
+        assertThat(res.shortForecastResponse).isEmpty()
     }
 }

@@ -34,8 +34,11 @@ class ForeCastService(
         // 2) 초단기, 단기 예보. 지금 정시보다 이른 시각은 뺀다.
         // 기상청 응답 지연으로 수집이 계속 실패하면 메모리의 격자가 그대로 남아, 이미 지난 시각이 응답에 섞여 나갔다(2026-12-02 오전).
         val currentHour = now.withMinute(0).withSecond(0).withNano(0).format(TMEF_FORMAT)
-        val ultraForecast: List<UltraForecastResponseDTO> = ultraGridForecastService.getAllUltraTMEFDataForCell(x, y)
-            .filter { it.tmef >= currentHour }
+        // 단, 초단기가 모두 지난 시각이면 가장 최근 1개는 남긴다. 앱은 초단기 첫 항목을 "현재 날씨"로 쓰므로 비면 오류 문구가 뜬다.
+        // 그 항목의 tmef·tmfc 로 지난 값임을 알 수 있다.
+        val ultraAll = ultraGridForecastService.getAllUltraTMEFDataForCell(x, y)
+        val ultraForecast: List<UltraForecastResponseDTO> = ultraAll.filter { it.tmef >= currentHour }
+            .ifEmpty { listOfNotNull(ultraAll.maxByOrNull { it.tmef }) }
         val shortForecast: List<ShortForecastResponseDTO> = shortGridForecastService.getAllShortTMEFDataForCell(x, y)
             .filter { it.tmef >= currentHour }
 
