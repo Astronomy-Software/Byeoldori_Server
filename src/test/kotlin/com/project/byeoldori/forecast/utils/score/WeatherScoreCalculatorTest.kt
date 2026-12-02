@@ -183,7 +183,7 @@ class WeatherScoreCalculatorTest {
         @Test
         fun `강수확률은 지수 스케일로 깎인다`() {
             fun precip(pop: Int?) = calc.suitabilityForShort(short(pop = pop), 0.0, seoulLat, seoulLon).components.precipitation
-            assertThat(precip(null)).isEqualTo(1.0)
+            assertThat(precip(null)).isEqualTo(0.5)   // 확률이 없으면 중립(0% 로 보지 않음)
             assertThat(precip(0)).isEqualTo(1.0)
             assertThat(precip(100)).isEqualTo(0.0)
             assertThat(precip(50)).isCloseTo(1.0 - Math.pow(0.5, 1.15), within(1e-9))
@@ -201,6 +201,9 @@ class WeatherScoreCalculatorTest {
             assertThat(calc.suitabilityForShort(short(pop = 10, pty = 1), 0.0, seoulLat, seoulLon).components.precipitation).isEqualTo(0.25)
             // pcp=0 은 강수량 없음으로 본다
             assertThat(calc.suitabilityForShort(short(pop = 0, pcp = 0f), 0.0, seoulLat, seoulLon).components.precipitation).isEqualTo(1.0)
+            // 확률이 없어도 강수량·강수형태가 있으면 그쪽이 먼저다
+            assertThat(calc.suitabilityForShort(short(pop = null, pcp = 0.5f), 0.0, seoulLat, seoulLon).components.precipitation).isEqualTo(0.0)
+            assertThat(calc.suitabilityForShort(short(pop = null, pty = 1), 0.0, seoulLat, seoulLon).components.precipitation).isEqualTo(0.25)
         }
 
         @Test

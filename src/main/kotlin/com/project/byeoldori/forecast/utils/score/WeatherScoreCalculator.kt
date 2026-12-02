@@ -123,7 +123,9 @@ class WeatherScoreCalculator (
     private fun precipScoreShort(pty: Int?, pop: Int?, pcp: Float?): Double {
         if (pcp != null && pcp > 0f) return 0.0
         if (pty == null || pty == 0) {
-            val p = (pop ?: 0).coerceIn(0, 100) / 100.0
+            // 강수확률이 없으면 "비 올 확률 0%"로 보지 않고 다른 요소의 결측(하늘·바람·습도)처럼 중립(0.5)으로 둔다
+            if (pop == null) return 0.5
+            val p = pop.coerceIn(0, 100) / 100.0
             // 낮은 확률은 약하게, 60% 이상은 강하게 깎기 (지수 스케일)
             return (1.0 - p.pow(1.15)).coerceIn(0.0, 1.0)
         }

@@ -177,6 +177,15 @@ class UserServiceTokenTest {
     }
 
     @Test
+    fun `탈퇴로 이메일이 바뀌어 계정을 찾을 수 없어도 404 가 아니라 401`() {
+        val auth = login()
+        `when`(userRepository.findByEmail("star@gmail.com")).thenReturn(Optional.empty())
+
+        assertThatThrownBy { service.reissue(auth.refreshToken) }.isInstanceOf(UnauthorizedException::class.java)
+        verify(refreshTokenRepo, never()).findByTokenHashForUpdate(anyString())
+    }
+
+    @Test
     fun `폐기됐거나 만료된 행이면 401`() {
         val revoked = login()
         rows[0].revokedAt = LocalDateTime.now()

@@ -40,6 +40,8 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Grafana 자체 지표(/metrics)는 Prometheus 가 수집하지 않는다(prometheus.yml). 켜 두면 로그인 없이 열리므로 끈다.
+      GF_METRICS_ENABLED: "false"
     ports:
       - "127.0.0.1:3000:3000" # nginx 리버스프록시 전용(외부 미개방)
     volumes:
