@@ -3,9 +3,17 @@
 .gitignore
 .gitattributes
 
-# Secrets / env
+# Secrets / env (설정 파일의 사본·백업도 이미지 빌드에 넣지 않는다)
 .env
 *.env
+.env.*
+*.env.*
+*.bak
+*.bak.*
+*.pem
+*.key
+*.p12
+*.jks
 
 # Build outputs
 build/

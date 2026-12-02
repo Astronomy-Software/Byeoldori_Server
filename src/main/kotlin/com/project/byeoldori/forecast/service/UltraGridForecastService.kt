@@ -66,6 +66,9 @@ class UltraGridForecastService(
     // 불변 스냅샷을 @Volatile 참조로 보관 → 갱신 시 새 Map을 만들어 참조만 한 번에 교체(원자적 swap)
     @Volatile
     private var ultraTMEFGridMap: Map<String, MutableList<MutableList<UltraGridCell>>> = emptyMap()
+    // tmef -> 그 격자를 받은 발표시각. 격자 참조와 따로 바뀌므로 교체 순간의 조회 하나는 표시가 한 주기 어긋날 수 있다(값 자체는 격자 참조로 일관)
+    @Volatile
+    private var ultraTMEFIssue: Map<String, String> = emptyMap()
 
     /**
      * (1) 단일 tmef에 대한 초단기예보 격자 데이터 가져오기
@@ -188,14 +191,18 @@ class UltraGridForecastService(
                 // (2026-11-30 기상청 504 가 잦은 동안 초단기 6시간 중 2시간만 내려갔다). 요청 목록에 없는 지난 시각은 버린다.
                 val fetched = listOfGrids.toMap()
                 val previous = ultraTMEFGridMap
+                val previousIssue = ultraTMEFIssue
                 val wanted = tmefList.distinct()
                 val newMap = LinkedHashMap<String, MutableList<MutableList<UltraGridCell>>>(wanted.size)
+                val newIssue = HashMap<String, String>(wanted.size)
                 val kept = ArrayList<String>()
                 wanted.forEach { tmef ->
                     val grid = fetched[tmef] ?: previous[tmef]?.also { kept += tmef } ?: return@forEach
                     newMap[tmef] = grid
+                    (if (tmef in fetched) tmfc else previousIssue[tmef])?.let { newIssue[tmef] = it }
                 }
                 ultraTMEFGridMap = newMap  // 원자적 참조 교체
+                ultraTMEFIssue = newIssue
                 logger.info("모든 tmef 데이터 업데이트 완료. 결과 개수: ${listOfGrids.size}")
                 if (kept.isNotEmpty()) {
                     logger.warn("초단기 {}개 시각을 이번 주기에 못 받아 직전 값을 유지합니다: {}", kept.size, kept)
@@ -223,6 +230,8 @@ class UltraGridForecastService(
         val snapshot = snapshotStore.load(ForecastSnapshotKind.ULTRA, UltraGridCellCodec) ?: return SnapshotRestore.NONE
         if (snapshot.slots.isEmpty()) return SnapshotRestore.NONE
         ultraTMEFGridMap = snapshot.slots
+        // 모든 시각을 그 발표로 받은 스냅샷만 발표시각을 안다. 일부를 이전 값으로 채운 스냅샷은 시각별 발표를 모르니 비워 둔다
+        ultraTMEFIssue = if (snapshot.complete) snapshot.slots.keys.associateWith { snapshot.tmfc } else emptyMap()
         val result = if (snapshot.tmfc == expectedTmfc && snapshot.complete) SnapshotRestore.FRESH else SnapshotRestore.STALE
         logger.info("[스냅샷] 초단기 복원 {} (tmfc={}, 기대 tmfc={}, slot={}, complete={}, 저장 {})",
             result, snapshot.tmfc, expectedTmfc, snapshot.slots.size, snapshot.complete, snapshot.savedAt)
@@ -239,6 +248,7 @@ class UltraGridForecastService(
     fun getAllUltraTMEFDataForCell(x: Int, y: Int): List<UltraForecastResponseDTO> {
         // 가장 가까운 유효 데이터를 찾는 로직 호출
         val nearestCellData = findNearestDataForEachTmef(x, y)
+        val issue = ultraTMEFIssue
 
         return nearestCellData.map { (tmef, cell) ->
             UltraForecastResponseDTO(
@@ -249,7 +259,8 @@ class UltraGridForecastService(
                 pty = cell.pty,
                 rn1 = cell.rn1,
                 reh = cell.reh,
-                sky = cell.sky
+                sky = cell.sky,
+                tmfc = issue[tmef]
             )
         }.sortedBy { it.tmef }
     }
