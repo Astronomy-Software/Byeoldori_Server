@@ -2,7 +2,11 @@ package com.project.byeoldori.security
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.project.byeoldori.common.web.ApiResponse
+import com.project.byeoldori.user.utils.TokenHasher
 import jakarta.servlet.FilterChain
+import jakarta.servlet.ReadListener
+import jakarta.servlet.ServletInputStream
+import jakarta.servlet.http.HttpServletRequestWrapper
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
@@ -20,7 +24,8 @@ import java.time.Duration
 class RateLimitFilter(
     private val redisTemplate: StringRedisTemplate,
     private val objectMapper: ObjectMapper,
-    private val clientIpResolver: ClientIpResolver
+    private val clientIpResolver: ClientIpResolver,
+    private val jwtUtil: JwtUtil,
 ) : OncePerRequestFilter() {
 
     private val log = LoggerFactory.getLogger(this::class.java)
@@ -57,7 +62,19 @@ class RateLimitFilter(
         }
 
         val ip = clientIpResolver.resolve(request)
-        val key = "rate:$path:$ip"
+        // 토큰 재발급은 서명이 맞는 refresh 토큰이면 토큰(해시)별로 센다. IP 로만 세면 통신사 공용 IP 처럼 여러 사용자가 한 IP 를
+        // 쓸 때 한도를 나눠 써서, 재발급이 429 로 실패한 앱이 토큰을 지우고 로그아웃될 수 있다. 토큰이 없거나 서명이 틀리면 IP 로 센다.
+        // 토큰 원문은 키·로그에 남기지 않는다(SHA-256 해시만).
+        var req: HttpServletRequest = request
+        var subject = ip
+        if (path == TOKEN_PATH) {
+            val (wrapped, token) = refreshTokenOf(request)
+            req = wrapped
+            if (token != null && jwtUtil.validateToken(token) && jwtUtil.isTokenType(token, "refresh")) {
+                subject = "rt:" + TokenHasher.sha256Hex(token)
+            }
+        }
+        val key = "rate:$path:$subject"
 
         // INCR 와 EXPIRE 를 한 번의 Lua 스크립트로 원자 실행한다. 따로 호출하면 INCR 만 성공하고 EXPIRE 가
         // 실패(일시 오류·종료)했을 때 TTL 없는 키가 남아 그 IP(웹은 Worker IP 공유)가 영구히 429 를 받았다.
@@ -65,12 +82,46 @@ class RateLimitFilter(
         val count = redisTemplate.execute(INCR_WITH_TTL, listOf(key), rule.window.seconds.toString()) ?: 1L
 
         if (count > rule.limit) {
-            log.warn("Rate limit 초과 - IP: $ip, URI: $path ($count/${rule.limit})")
+            log.warn("Rate limit 초과 - IP: $ip, URI: $path ($count/${rule.limit}${if (subject != ip) ", refresh 토큰 기준" else ""})")
             sendTooManyRequests(response)
             return
         }
 
-        filterChain.doFilter(request, response)
+        filterChain.doFilter(req, response)
+    }
+
+    // 웹은 httpOnly 쿠키, 앱은 JSON 본문({"refreshToken": ...})으로 보낸다(AuthController.reissue 와 같은 순서).
+    // 본문을 여기서 읽으면 컨트롤러가 다시 읽을 수 없으므로, 읽은 바이트를 그대로 다시 내주는 요청으로 감싸서 넘긴다.
+    // 길이를 모르거나 큰 본문은 읽지 않는다(IP 로 센다).
+    private fun refreshTokenOf(request: HttpServletRequest): Pair<HttpServletRequest, String?> {
+        request.cookies?.firstOrNull { it.name == REFRESH_COOKIE }?.value?.takeIf { it.isNotBlank() }
+            ?.let { return request to it }
+        val len = request.contentLengthLong
+        val isJson = request.contentType?.lowercase()?.contains("json") == true
+        if (!isJson || len <= 0 || len > MAX_TOKEN_BODY) return request to null
+        val bytes = request.inputStream.readNBytes(len.toInt())
+        val token = try {
+            objectMapper.readTree(bytes)?.get("refreshToken")?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+        return CachedBodyRequest(request, bytes) to token
+    }
+
+    private class CachedBodyRequest(request: HttpServletRequest, private val body: ByteArray) : HttpServletRequestWrapper(request) {
+        override fun getInputStream(): ServletInputStream {
+            val input = body.inputStream()
+            return object : ServletInputStream() {
+                override fun read(): Int = input.read()
+                override fun read(b: ByteArray, off: Int, len: Int): Int = input.read(b, off, len)
+                override fun isFinished(): Boolean = input.available() == 0
+                override fun isReady(): Boolean = true
+                override fun setReadListener(listener: ReadListener?) = throw UnsupportedOperationException()
+            }
+        }
+        override fun getReader() = java.io.BufferedReader(java.io.InputStreamReader(getInputStream(), characterEncoding ?: "UTF-8"))
+        override fun getContentLength(): Int = body.size
+        override fun getContentLengthLong(): Long = body.size.toLong()
     }
 
     // 퍼센트 디코딩·세미콜론 파라미터 제거(UrlPathHelper) 뒤 끝 슬래시를 떼고 소문자로 맞춘다.
@@ -80,6 +131,9 @@ class RateLimitFilter(
             .lowercase()
 
     companion object {
+        private const val TOKEN_PATH = "/auth/token"
+        private const val REFRESH_COOKIE = "refreshToken"
+        private const val MAX_TOKEN_BODY = 16 * 1024L
         internal val INCR_WITH_TTL: RedisScript<Long> = DefaultRedisScript(
             """
             local c = redis.call('INCR', KEYS[1])
