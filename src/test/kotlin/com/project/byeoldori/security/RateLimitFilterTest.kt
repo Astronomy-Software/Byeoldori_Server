@@ -47,6 +47,19 @@ class RateLimitFilterTest {
     }
 
     @Test
+    fun `Redis 가 응답하지 않으면 500 대신 한도 검사 없이 통과시킨다`() {
+        `when`(redis.execute(eq(RateLimitFilter.INCR_WITH_TTL), org.mockito.ArgumentMatchers.anyList(), anyString()))
+            .thenThrow(org.springframework.data.redis.RedisConnectionFailureException("down"))
+        for (path in listOf("/auth/login", "/auth/token")) {
+            val chain = MockFilterChain()
+            val res = MockHttpServletResponse()
+            filter.doFilter(MockHttpServletRequest("POST", path).apply { remoteAddr = "9.9.9.9" }, res, chain)
+            assertThat(res.status).`as`(path).isEqualTo(200)
+            assertThat(chain.request).`as`(path).isNotNull   // 다음 단계(컨트롤러)로 넘어갔다
+        }
+    }
+
+    @Test
     fun `토큰 재발급·비밀번호 재설정 확인·비밀번호 변경에도 IP별 한도가 있다`() {
         fun limitOf(method: String, path: String, window: String, ip: String): Int {
             var count = 0L

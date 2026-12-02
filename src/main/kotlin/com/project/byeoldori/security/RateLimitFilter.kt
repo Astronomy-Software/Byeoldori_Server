@@ -79,7 +79,15 @@ class RateLimitFilter(
         // INCR 와 EXPIRE 를 한 번의 Lua 스크립트로 원자 실행한다. 따로 호출하면 INCR 만 성공하고 EXPIRE 가
         // 실패(일시 오류·종료)했을 때 TTL 없는 키가 남아 그 IP(웹은 Worker IP 공유)가 영구히 429 를 받았다.
         // TTL 이 없으면(-1) 매번 다시 걸어, 예전에 남은 TTL 없는 키도 스스로 복구된다.
-        val count = redisTemplate.execute(INCR_WITH_TTL, listOf(key), rule.window.seconds.toString()) ?: 1L
+        // Redis 가 응답하지 않으면(재시작·일시 단절) 예외가 필터 밖으로 나가 로그인·가입·재발급이 전부 500 이 됐다.
+        // 그동안은 한도 검사 없이 통과시키고(fail-open) 경고를 남긴다. 계정 보호는 비밀번호 검증과 토큰 서명에 맡긴다.
+        val count = try {
+            redisTemplate.execute(INCR_WITH_TTL, listOf(key), rule.window.seconds.toString()) ?: 1L
+        } catch (e: Exception) {
+            log.warn("Rate limit 확인 실패, 한도 검사 없이 통과 - URI: {} ({})", path, e.javaClass.simpleName)
+            filterChain.doFilter(req, response)
+            return
+        }
 
         if (count > rule.limit) {
             log.warn("Rate limit 초과 - IP: $ip, URI: $path ($count/${rule.limit}${if (subject != ip) ", refresh 토큰 기준" else ""})")
