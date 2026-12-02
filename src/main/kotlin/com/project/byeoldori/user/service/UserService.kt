@@ -297,6 +297,9 @@ class UserService(
         if (req.newPassword != req.confirmNewPassword) {
             throw InvalidInputException(ErrorCode.PASSWORD_MISMATCH.message)
         }
+        if (!PasswordValidator.isValid(req.newPassword)) {
+            throw InvalidInputException(ErrorCode.INVALID_PASSWORD_FORMAT.message)
+        }
         if (passwordEncoder.matches(req.newPassword, user.passwordHash)) {
             throw InvalidInputException(ErrorCode.NEW_PASSWORD_SAME_AS_OLD.message)
         }

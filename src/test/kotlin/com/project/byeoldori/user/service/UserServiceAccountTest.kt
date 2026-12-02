@@ -434,4 +434,24 @@ class UserServiceAccountTest {
         assertThatThrownBy { service.login(LoginRequestDto("new@gmail.com", "right")) }
             .isInstanceOf(ForbiddenException::class.java)
     }
+
+    // ── 비밀번호 변경 ──
+
+    @Test
+    fun `비밀번호 변경은 가입과 같은 규칙을 쓴다(가입에서 허용한 - 도 허용, 특수문자 없으면 400)`() {
+        val me = user(id = 50)
+        `when`(currentUserResolver.getUser()).thenReturn(me)
+        `when`(passwordEncoder.matches("Current1!", "hash")).thenReturn(true)
+        `when`(passwordEncoder.encode("Abcd1234-")).thenReturn("newhash")
+
+        service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd1234-", "Abcd1234-"))
+        assertThat(me.passwordHash).isEqualTo("newhash")
+
+        val other = user(id = 51)
+        `when`(currentUserResolver.getUser()).thenReturn(other)
+        assertThatThrownBy {
+            service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd12345", "Abcd12345"))
+        }.isInstanceOf(InvalidInputException::class.java)
+        assertThat(other.passwordHash).isEqualTo("hash")
+    }
 }
