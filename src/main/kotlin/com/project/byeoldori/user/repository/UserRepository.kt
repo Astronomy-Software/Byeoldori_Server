@@ -12,6 +12,7 @@ import java.util.*
 interface UserRepository : JpaRepository<User, Long> {
     fun findByEmail(email: String): Optional<User>
     fun findAllByNameAndPhone(name: String, phone: String): List<User>
+    fun findAllByName(name: String): List<User>
     fun existsByEmail(email: String): Boolean
     fun existsByNickname(nickname: String): Boolean
     fun existsByProfileImageUrl(profileImageUrl: String): Boolean

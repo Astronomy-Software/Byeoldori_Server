@@ -150,8 +150,12 @@ class UserService(
     @Transactional(readOnly = true)
     fun findEmailsByNameAndPhone(name: String, phone: String): List<String> {
         // 인증 없이 이름+전화번호만으로 호출되므로 이메일 원문 대신 마스킹한 값을 돌려준다
-        return userRepository.findAllByNameAndPhone(name, phone)
-            .filter { it.deletedAt == null }
+        // 전화번호는 가입 때 입력한 그대로 저장돼 있어(010-1234-5678 / 01012345678) 원문 비교로는 찾지 못했다.
+        // 비밀번호 재설정과 같이 숫자만 남겨 비교한다. 비교할 숫자가 없으면 아무것도 돌려주지 않는다.
+        val wanted = PhoneNormalizer.normalize(phone)
+        if (wanted.isEmpty()) return emptyList()
+        return userRepository.findAllByName(name.trim())
+            .filter { it.deletedAt == null && PhoneNormalizer.normalize(it.phone) == wanted }
             .map { EmailMasker.mask(it.email) }
     }
 
@@ -181,8 +185,10 @@ class UserService(
             throw UnauthorizedException(ErrorCode.INVALID_TOKEN.message)
         }
         val email = jwt.extractEmail(refreshToken)
+        // 탈퇴하면 email 이 자리표시자로 바뀌어 옛 refresh 의 subject 로는 찾을 수 없다. 이때도 404 가 아니라 401 로 답해
+        // 클라이언트가 로그아웃 신호로 받게 한다.
         val user = userRepository.findByEmail(email)
-            .orElseThrow { NotFoundException(ErrorCode.USER_NOT_FOUND) }
+            .orElseThrow { UnauthorizedException("탈퇴했거나 없는 계정입니다.") }
         if (user.deletedAt != null) throw UnauthorizedException("탈퇴한 계정입니다.")
 
         // 기기(세션)마다 행이 따로 있으므로 제시된 토큰의 해시로 그 행만 찾는다.

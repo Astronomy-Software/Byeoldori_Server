@@ -337,9 +337,26 @@ class UserServiceAccountTest {
     fun `아이디 찾기는 마스킹한 이메일만 돌려주고 탈퇴 계정은 뺀다`() {
         val active = user(id = 1, email = "beom710@gmail.com")
         val deleted = user(id = 2, email = "old@naver.com").apply { deletedAt = LocalDateTime.now() }
-        `when`(userRepository.findAllByNameAndPhone("홍길동", "01012345678")).thenReturn(listOf(active, deleted))
+        `when`(userRepository.findAllByName("홍길동")).thenReturn(listOf(active, deleted))
 
         assertThat(service.findEmailsByNameAndPhone("홍길동", "01012345678")).containsExactly("be***@gm***.com")
+    }
+
+    @Test
+    fun `아이디 찾기는 전화번호의 하이픈·국가번호 표기가 달라도 찾고, 번호가 다르면 찾지 않는다`() {
+        val hyphen = User(id = 3, email = "first@test.com", passwordHash = "hash", name = "홍길동", phone = "010-1234-5678")
+        val other = User(id = 4, email = "second@test.com", passwordHash = "hash", name = "홍길동", phone = "010-9999-0000")
+        `when`(userRepository.findAllByName("홍길동")).thenReturn(listOf(hyphen, other))
+
+        assertThat(service.findEmailsByNameAndPhone("홍길동", "01012345678")).containsExactly("fi***@te***.com")
+        assertThat(service.findEmailsByNameAndPhone(" 홍길동 ", "+82 10-1234-5678")).containsExactly("fi***@te***.com")
+        assertThat(service.findEmailsByNameAndPhone("홍길동", "010-5555-5555")).isEmpty()
+    }
+
+    @Test
+    fun `아이디 찾기에 숫자가 없는 전화번호를 넣으면 빈 목록이고 조회하지 않는다`() {
+        assertThat(service.findEmailsByNameAndPhone("홍길동", "---")).isEmpty()
+        verify(userRepository, never()).findAllByName(anyString())
     }
 
     // ── 로그인 ──
