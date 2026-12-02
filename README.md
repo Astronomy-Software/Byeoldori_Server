@@ -99,6 +99,26 @@ PORT=$(grep -o '127.0.0.1:[0-9]*' /etc/nginx/conf.d/byeoldori-upstream.conf | he
 [ "$PORT" = 8081 ] && docker start app-green || docker start app-blue
 ```
 
+## ↩️ 앱 되돌리기
+
+배포(`deploy-bluegreen.sh`)는 새 이미지를 만들기 전에, 서비스 중이던 이미지에 `byeoldori-server:previous` 와 `byeoldori-server:prev-<UTC 시각>` 태그를 남긴다(`prev-*` 는 최근 2개만 둔다).
+
+VM 에서(배포 폴더):
+
+```bash
+# 이전 이미지로 대기 색을 띄워 health 만 확인하고 다시 내린다(트래픽은 그대로)
+bash scripts/rollback-previous.sh check
+# 이전 이미지로 대기 색을 띄우고 nginx 를 그쪽으로 바꾼 뒤 지금 색을 내린다
+bash scripts/rollback-previous.sh switch
+# 더 이전 것: docker images byeoldori-server 로 prev-* 태그를 보고
+bash scripts/rollback-previous.sh switch prev-20261202050000
+```
+
+- 이전 이미지가 없으면(이 기능이 들어가기 전 배포, 첫 배포 등) 아무것도 바꾸지 않고 멈춘다. 그때는 문제 커밋을 revert 해 main 에 병합한다(자동 배포, 약 7분).
+- 새 버전이 DB 마이그레이션(Flyway)을 적용한 뒤에는 이전 버전이 기동하지 못할 수 있다. 그러면 health 에서 멈추고 지금 색을 그대로 둔다.
+- 배포와 같은 잠금(`/tmp/byeoldori-deploy.lock`)을 잡으므로 배포 중에는 실행되지 않는다.
+- 되돌린 뒤 다음 배포는 평소처럼 새 버전을 빌드해 전환한다.
+
 ## ⬆️ DB 메이저 업그레이드 (MySQL 8.0 → 8.4 LTS, MongoDB 6.0 → 8.0)
 
 8.0·6.0 은 지원 종료(EOL)라 올린다. `scripts/db-upgrade.sh` 로 VM 에서 단계별로 한다(자동 실행 아님). 2026-11-19 운영 백업 사본으로 검증: MySQL 8.0 볼륨을 8.4 로 그대로 띄워 행 수·Flyway V8·앱 계정(native) 로그인 유지, MongoDB 8.0 에 덤프 복원 시 문서 수 일치.
