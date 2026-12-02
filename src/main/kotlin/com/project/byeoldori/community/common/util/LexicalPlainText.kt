@@ -31,10 +31,10 @@ object LexicalPlainText {
         val sb = StringBuilder()
         factory.createParser(content).use { p ->
             if (p.nextToken() != JsonToken.START_OBJECT) return null
-            if (p.nextToken() != JsonToken.FIELD_NAME || p.currentName != "root") return null
+            if (p.nextToken() != JsonToken.FIELD_NAME || p.currentName() != "root") return null
             while (p.nextToken() != null) {
                 if (p.currentToken != JsonToken.FIELD_NAME) continue
-                when (p.currentName) {
+                when (p.currentName()) {
                     "text" -> if (p.nextToken() == JsonToken.VALUE_STRING) sb.append(p.text)
                     "type" -> if (p.nextToken() == JsonToken.VALUE_STRING && p.text !in inlineTypes) sb.append(' ')
                 }

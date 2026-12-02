@@ -56,8 +56,8 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:2.7.0")
-    implementation("org.hibernate.validator:hibernate-validator:8.0.1.Final")
-    implementation("jakarta.validation:jakarta.validation-api:3.0.2")
+    implementation("org.hibernate.validator:hibernate-validator")
+    implementation("jakarta.validation:jakarta.validation-api")
     runtimeOnly("com.mysql:mysql-connector-j")
     implementation("com.google.cloud.sql:mysql-socket-factory-connector-j-8:1.19.1")
     implementation("com.google.cloud:google-cloud-storage:2.43.1")
@@ -79,10 +79,10 @@ dependencies {
     implementation("io.jsonwebtoken:jjwt-impl:0.11.5")
     implementation("io.jsonwebtoken:jjwt-jackson:0.11.5")
 
-    testImplementation("org.mockito:mockito-core:4.11.0")
-    testImplementation("org.mockito:mockito-junit-jupiter:4.11.0")
+    testImplementation("org.mockito:mockito-core")
+    testImplementation("org.mockito:mockito-junit-jupiter")
 
-    testImplementation("com.h2database:h2:2.3.232")
+    testImplementation("com.h2database:h2")
 
     // 이미지 썸네일 생성 (EXIF 스트리핑 포함)
     implementation("net.coobird:thumbnailator:0.4.20")
