@@ -15,7 +15,9 @@ data class UltraForecastResponseDTO(
     val rn1: Float?,
     val reh: Int?,
     val sky: Int?,
-    val suitability: Int = 0
+    val suitability: Int = 0,
+    // 이 값을 받은 발표시각(yyyyMMddHHmm). 기상청 응답이 늦어 이전 발표 값을 유지한 시각은 이전 발표시각이 남는다. 모르면 null
+    val tmfc: String? = null
 )
 
 data class ShortForecastResponseDTO(
@@ -31,7 +33,9 @@ data class ShortForecastResponseDTO(
     val pcp: Float?,
     val sno: Float?,
     val reh: Int?,
-    val suitability: Int = 0
+    val suitability: Int = 0,
+    // 이 값을 받은 발표시각(yyyyMMddHHmm). 이전 발표 값을 유지한 시각은 이전 발표시각이 남는다. 모르면 null
+    val tmfc: String? = null
 )
 
 data class MidForecastResponseDTO(
