@@ -16,15 +16,13 @@ object ForecastTimeUtil {
         now.minusHours(24).format(shortFormatter) to now.format(shortFormatter)
 
     /**
-     * 지금 시각에 기대하는 가장 최근 중기 발표시각(tmFc, yyyyMMddHHmm). 중기 예보는 06시·18시에 발표된다.
-     * 06:00~17:59 → 오늘 0600, 18:00~ → 오늘 1800, 00:00~05:59 → 어제 1800.
+     * 지금 시각에 기대하는 가장 최근 중기 발표시각(tmFc, yyyyMMddHHmm).
+     * 기상청은 2026-11-26 부터 중기예보를 18시 하루 한 번만 발표한다(그 전에는 06시·18시 두 번).
+     * 그래서 06시 발표분을 기다리면 오전 수집(06:40·07:40)이 오지 않을 발표를 찾아 기상청을 두 번 더 불렀다.
+     * 18:00~ → 오늘 1800, 그 전 → 어제 1800.
      */
     fun getExpectedMidTmfc(now: LocalDateTime = LocalDateTime.now()): String {
-        val issue = when {
-            now.hour >= 18 -> now.withHour(18)
-            now.hour >= 6 -> now.withHour(6)
-            else -> now.minusDays(1).withHour(18)
-        }
+        val issue = if (now.hour >= 18) now.withHour(18) else now.minusDays(1).withHour(18)
         return issue.withMinute(0).withSecond(0).withNano(0).format(formatter)
     }
 
