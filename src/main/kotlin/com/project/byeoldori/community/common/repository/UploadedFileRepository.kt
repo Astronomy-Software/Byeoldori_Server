@@ -9,6 +9,8 @@ import java.time.LocalDateTime
 interface UploadedFileRepository : JpaRepository<UploadedFile, Long> {
     fun findByUrl(url: String): UploadedFile?
 
+    fun findAllByUploaderIdIn(uploaderIds: Collection<Long>): List<UploadedFile>
+
     fun countByUploaderIdAndCreatedAtAfter(uploaderId: Long, since: LocalDateTime): Long
 
     @Query("select coalesce(sum(f.sizeBytes), 0) from UploadedFile f where f.uploaderId = :uploaderId and f.createdAt > :since")

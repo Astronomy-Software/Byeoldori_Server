@@ -10,6 +10,10 @@ import java.util.*
 
 @Repository
 interface UserRepository : JpaRepository<User, Long> {
+    // 탈퇴한 계정 id(탈퇴 뒤 남은 개인 데이터 정리 대상을 고를 때 쓴다)
+    @Query("select u.id from User u where u.deletedAt is not null")
+    fun findDeletedIds(): List<Long>
+
     fun findByEmail(email: String): Optional<User>
     fun findAllByNameAndPhone(name: String, phone: String): List<User>
     fun findAllByName(name: String): List<User>
