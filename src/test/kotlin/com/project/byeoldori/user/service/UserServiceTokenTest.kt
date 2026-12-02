@@ -70,6 +70,7 @@ class UserServiceTokenTest {
         passwordResetTokenRepo = mock(PasswordResetTokenRepository::class.java),
         accountDataPurgeService = mock(AccountDataPurgeService::class.java),
         oauthWebClient = mock(org.springframework.web.reactive.function.client.WebClient::class.java),
+        transactionManager = NoopTransactionManager(),
         rotationGrace = RefreshRotationGrace(clock, Duration.ofSeconds(30), 10_000),
     )
 

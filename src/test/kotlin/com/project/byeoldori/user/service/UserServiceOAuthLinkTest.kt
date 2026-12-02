@@ -53,6 +53,7 @@ class UserServiceOAuthLinkTest {
         passwordResetTokenRepo = mock(PasswordResetTokenRepository::class.java),
         accountDataPurgeService = mock(AccountDataPurgeService::class.java),
         oauthWebClient = mock(org.springframework.web.reactive.function.client.WebClient::class.java),
+        transactionManager = NoopTransactionManager(),
     )
 
     private val findOrCreate = UserService::class.declaredFunctions
