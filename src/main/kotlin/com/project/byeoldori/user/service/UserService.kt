@@ -26,6 +26,9 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import org.springframework.transaction.support.TransactionTemplate
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.util.LinkedMultiValueMap
 import org.springframework.web.multipart.MultipartFile
 import org.springframework.web.reactive.function.BodyInserters
@@ -53,8 +56,12 @@ class UserService(
     private val passwordResetTokenRepo: PasswordResetTokenRepository,
     private val accountDataPurgeService: AccountDataPurgeService,
     @Qualifier("oauthWebClient") private val oauthWebClient: WebClient,
+    transactionManager: PlatformTransactionManager,
     private val rotationGrace: RefreshRotationGrace = RefreshRotationGrace(),
 ) {
+
+    // 소셜 로그인은 외부 호출(토큰 교환·사용자 정보, 호출당 최대 10초)을 트랜잭션 밖에서 하고 DB 단계만 이 템플릿으로 묶는다
+    private val txTemplate = TransactionTemplate(transactionManager)
 
     private val log = LoggerFactory.getLogger(UserService::class.java)
     private val zone = java.time.ZoneId.systemDefault()
@@ -402,7 +409,6 @@ class UserService(
     // 소셜 로그인 (Authorization Code Flow)
     // ─────────────────────────────────────────────────────
 
-    @Transactional
     fun loginWithGoogle(code: String, redirectUri: String): AuthResponseDto {
         val tokenResponse = exchangeCodeForToken(
             tokenUrl = "https://oauth2.googleapis.com/token",
@@ -425,11 +431,9 @@ class UserService(
         // Google userinfo v2 는 이메일 소유 검증 여부를 verified_email 로 제공
         val emailVerified = toBoolOrNull(userInfo["verified_email"] ?: userInfo["email_verified"])
 
-        val user = findOrCreateOAuthUser("google", providerId, email, name, picture, emailVerified)
-        return issueTokensAndGetResponse(user)
+        return completeOAuthLogin("google", providerId, email, name, picture, emailVerified)
     }
 
-    @Transactional
     fun loginWithKakao(code: String, redirectUri: String): AuthResponseDto {
         val tokenResponse = exchangeCodeForToken(
             tokenUrl = "https://kauth.kakao.com/oauth/token",
@@ -457,11 +461,9 @@ class UserService(
         // Kakao 는 kakao_account.is_email_verified 로 이메일 소유 검증 여부 제공
         val emailVerified = toBoolOrNull(kakaoAccount["is_email_verified"])
 
-        val user = findOrCreateOAuthUser("kakao", providerId, email, nickname, null, emailVerified)
-        return issueTokensAndGetResponse(user)
+        return completeOAuthLogin("kakao", providerId, email, nickname, null, emailVerified)
     }
 
-    @Transactional
     fun loginWithNaver(code: String, redirectUri: String): AuthResponseDto {
         val tokenResponse = exchangeCodeForToken(
             tokenUrl = "https://nid.naver.com/oauth2.0/token",
@@ -487,8 +489,7 @@ class UserService(
         val nickname = naverUser["nickname"]?.toString()
         val picture = naverUser["profile_image"]?.toString()
         // Naver 는 이메일 소유 검증 플래그를 제공하지 않음 → null (로컬 계정 자동 연동 불가)
-        val user = findOrCreateOAuthUser("naver", providerId, email, nickname, picture, null)
-        return issueTokensAndGetResponse(user)
+        return completeOAuthLogin("naver", providerId, email, nickname, picture, null)
     }
 
     // ─────────────────────────────────────────────────────
@@ -539,6 +540,33 @@ class UserService(
             .bodyToMono(Map::class.java)
             .blockForOAuth() ?: throw UnauthorizedException("OAuth 사용자 정보 응답 없음")
     }
+
+    /**
+     * 외부 호출이 끝난 뒤 계정 찾기·만들기와 토큰 발급만 짧은 트랜잭션으로 처리한다.
+     * 예전에는 loginWithXxx 전체가 트랜잭션이라 제공자 응답을 기다리는 동안 DB 커넥션을 쥐고 있어,
+     * 제공자가 느리면 동시 로그인 몇 건으로 커넥션 풀이 차고 DB 를 쓰는 다른 API 가 모두 기다렸다.
+     * 같은 계정의 첫 로그인이 동시에 오면 한쪽은 이메일 UNIQUE 에 걸린다 → 새 트랜잭션에서 먼저 만들어진 계정으로 로그인한다.
+     */
+    private fun completeOAuthLogin(
+        provider: String,
+        providerId: String,
+        email: String,
+        name: String?,
+        picture: String?,
+        providerEmailVerified: Boolean?,
+    ): AuthResponseDto =
+        try {
+            txTemplate.execute {
+                issueTokensAndGetResponse(findOrCreateOAuthUser(provider, providerId, email, name, picture, providerEmailVerified))
+            }!!
+        } catch (e: DataIntegrityViolationException) {
+            txTemplate.execute {
+                val existing = userRepository.findByProviderAndProviderId(provider, providerId)
+                    ?.takeIf { it.deletedAt == null }
+                    ?: throw e
+                issueTokensAndGetResponse(existing)
+            }!!
+        }
 
     private fun findOrCreateOAuthUser(
         provider: String,

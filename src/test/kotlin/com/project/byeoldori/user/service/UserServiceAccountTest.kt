@@ -67,6 +67,7 @@ class UserServiceAccountTest {
         passwordResetTokenRepo = passwordResetTokenRepo,
         accountDataPurgeService = accountDataPurgeService,
         oauthWebClient = mock(WebClient::class.java),
+        transactionManager = NoopTransactionManager(),
     )
 
     private fun user(id: Long = 7, email: String = "star@gmail.com", nickname: String? = "별지기") =
