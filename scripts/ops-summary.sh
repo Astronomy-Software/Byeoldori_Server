@@ -45,7 +45,9 @@ kma_timeout=$(count '|= "ReadTimeoutException"')
 # 기상청 혼잡 모드(KmaLoadGovernor): 들어간 횟수, 나온 횟수, 나올 때 적은 머문 시간(초)의 합, 초단기 주기 건너뜀
 busy_enter=$(count '|= "기상청 혼잡 모드 진입"')
 busy_exit=$(count '|= "기상청 혼잡 모드 해제"')
-busy_secs=$(curl -s --max-time 30 -G "$LOKI" --data-urlencode "query=sum(sum_over_time(${SEL} |= \"기상청 혼잡 모드 해제\" | regexp \"머문 시간 (?P<sec>[0-9]+)초\" | unwrap sec [${HOURS}h]))"   | grep -o '"value":[[^]]*]' | grep -o '"[0-9.]*"]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0)
+busy_secs=$(curl -s --max-time 30 -G "$LOKI" \
+  --data-urlencode "query=sum(sum_over_time(${SEL} |= \"기상청 혼잡 모드 해제\" | regexp \"머문 시간 (?P<sec>[0-9]+)초\" | unwrap sec [${HOURS}h]))" \
+  | grep -o '"value":\[[^]]*\]' | grep -o '"[0-9.]*"\]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0)
 busy_skip=$(count '|= "혼잡으로 직전 주기에 하나도 받지 못해"')
 
 echo "별도리 수집 요약 — 지난 ${HOURS}시간 ($(TZ=Asia/Seoul date '+%F %H:%M') KST 기준)"

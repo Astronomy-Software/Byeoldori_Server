@@ -146,4 +146,35 @@ class KmaLoadGovernorTest {
             logger.detachAppender(appender)
         }
     }
+
+    @Test
+    fun `한 번 들어가면 비율이 15퍼센트 아래로 내려가거나 응답이 없어져야 나온다(30퍼센트 근처에서 들락날락하지 않는다)`() {
+        val clock = MutableClock()
+        val g = KmaLoadGovernor(clock)
+        repeat(14) { g.onSuccess() }
+        repeat(6) { g.onFailure(status(504)) }          // 6/20 = 30% → 진입
+        assertThat(g.isBusy).isTrue()
+        repeat(4) { g.onSuccess() }                       // 6/24 = 25% → 아직 혼잡(예전 기준이면 해제)
+        assertThat(g.isBusy).isTrue()
+        repeat(16) { g.onSuccess() }                      // 6/40 = 15% → 아직 혼잡(15% 미만이어야 해제)
+        assertThat(g.isBusy).isTrue()
+        g.onSuccess()                                     // 6/41 ≈ 14.6% → 해제
+        assertThat(g.isBusy).isFalse()
+        repeat(4) { g.onFailure(status(504)) }            // 10/45 ≈ 22% → 들어가는 기준(30%) 미만이라 그대로
+        assertThat(g.isBusy).isFalse()
+    }
+
+    @Test
+    fun `혼잡 중에 표본이 20건 아래로 줄어도 응답이 남아 있으면 나오지 않고, 5분 동안 응답이 없으면 나온다`() {
+        val clock = MutableClock()
+        val g = KmaLoadGovernor(clock)
+        repeat(20) { g.onFailure(status(504)) }
+        assertThat(g.isBusy).isTrue()
+        clock.now = clock.now.plusSeconds(200)
+        repeat(3) { g.onSuccess() }                       // 앞의 20건이 아직 창 안 → 23건, 혼잡
+        clock.now = clock.now.plusSeconds(150)            // 앞의 20건이 빠지고 3건만 남음(20건 미만) → 판단 보류, 혼잡 유지
+        assertThat(g.isBusy).isTrue()
+        clock.now = clock.now.plusSeconds(301)            // 모두 빠짐 → 해제
+        assertThat(g.isBusy).isFalse()
+    }
 }
