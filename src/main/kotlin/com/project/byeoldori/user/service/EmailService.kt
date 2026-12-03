@@ -36,7 +36,7 @@ class EmailService(
     fun sendPasswordResetLink(to: String, name: String, token: String) {
         try {
             val resetUrl = UriComponentsBuilder
-                .fromHttpUrl(hostUrl.trimEnd('/'))
+                .fromUriString(hostUrl.trimEnd('/'))
                 .path("/reset-password")
                 .queryParam("token", token)
                 .build()
@@ -117,7 +117,7 @@ class EmailService(
 
     private fun buildEmailBody(token: String): String {
         val verificationUrl = UriComponentsBuilder
-            .fromHttpUrl(hostUrl.trimEnd('/'))
+            .fromUriString(hostUrl.trimEnd('/'))
             .path("/auth/verify-email")
             .queryParam("token", token)
             .build()
