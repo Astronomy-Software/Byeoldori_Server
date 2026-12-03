@@ -2,6 +2,7 @@ package com.project.byeoldori.forecast.service
 
 import com.project.byeoldori.forecast.api.KmaCallCircuit
 import com.project.byeoldori.forecast.api.KmaFailures
+import com.project.byeoldori.forecast.api.KmaLoadGovernor
 import com.project.byeoldori.forecast.api.KmaReachability
 import com.project.byeoldori.forecast.api.KmaUnreachableException
 import com.project.byeoldori.forecast.api.WeatherData
@@ -63,7 +64,8 @@ object ShortGridCellCodec : GridCellCodec<ShortGridCell> {
 class ShortGridForecastService(
     private val weatherData: WeatherData,
     private val snapshotStore: ForecastSnapshotStore,
-    private val reachability: KmaReachability = KmaReachability()
+    private val reachability: KmaReachability = KmaReachability(),
+    private val loadGovernor: KmaLoadGovernor = KmaLoadGovernor(),
 ) {
 
     /**
@@ -181,7 +183,7 @@ class ShortGridForecastService(
                         logger.warn("단기 tmef=$tmef 로드 실패, 건너뜀: ${KmaFailures.describe(e)}")
                         Mono.empty()
                     }
-            }, 5)  // KMA API 과부하 방지: 최대 5개 tmef 동시 처리
+            }, loadGovernor.concurrency(5))  // KMA API 과부하 방지: 최대 5개 tmef 동시 처리(기상청이 혼잡하면 절반)
             .collectList()
             .flatMap { list ->
                 if (circuit.isOpen) {

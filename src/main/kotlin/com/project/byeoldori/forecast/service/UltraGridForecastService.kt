@@ -2,6 +2,7 @@ package com.project.byeoldori.forecast.service
 
 import com.project.byeoldori.forecast.api.KmaCallCircuit
 import com.project.byeoldori.forecast.api.KmaFailures
+import com.project.byeoldori.forecast.api.KmaLoadGovernor
 import com.project.byeoldori.forecast.api.KmaReachability
 import com.project.byeoldori.forecast.api.KmaUnreachableException
 import com.project.byeoldori.forecast.api.WeatherData
@@ -55,7 +56,8 @@ object UltraGridCellCodec : GridCellCodec<UltraGridCell> {
 class UltraGridForecastService(
     private val weatherData: WeatherData,
     private val snapshotStore: ForecastSnapshotStore,
-    private val reachability: KmaReachability = KmaReachability()
+    private val reachability: KmaReachability = KmaReachability(),
+    private val loadGovernor: KmaLoadGovernor = KmaLoadGovernor(),
 ) {
 
     /**
@@ -64,6 +66,8 @@ class UltraGridForecastService(
      */
     private val logger = LoggerFactory.getLogger(this::class.java)
     // 불변 스냅샷을 @Volatile 참조로 보관 → 갱신 시 새 Map을 만들어 참조만 한 번에 교체(원자적 swap)
+    private val skipNextCycle = java.util.concurrent.atomic.AtomicBoolean(false)
+
     @Volatile
     private var ultraTMEFGridMap: Map<String, MutableList<MutableList<UltraGridCell>>> = emptyMap()
     // tmef -> 그 격자를 받은 발표시각. 격자 참조와 따로 바뀌므로 교체 순간의 조회 하나는 표시가 한 주기 어긋날 수 있다(값 자체는 격자 참조로 일관)
@@ -155,7 +159,7 @@ class UltraGridForecastService(
                         logger.warn("초단기 tmef=$tmef 로드 실패, 건너뜀: ${KmaFailures.describe(e)}")
                         Mono.empty()
                     }
-            }, 3)  // KMA API 과부하 방지: 최대 3개 tmef 동시 처리
+            }, loadGovernor.concurrency(3))  // KMA API 과부하 방지: 최대 3개 tmef 동시 처리(기상청이 혼잡하면 절반)
             .collectList()
             .flatMap { list ->
                 if (circuit.isOpen) {
@@ -176,6 +180,11 @@ class UltraGridForecastService(
      * 갱신은 새 Map을 완성한 뒤 참조를 원자적으로 교체하며, 결과가 비면 기존 캐시를 보존한다.
      */
     fun updateAllUltraTMEFData(tmfc: String, tmefList: List<String>): Mono<Void> {
+        // 기상청이 혼잡해 직전 주기에 하나도 받지 못했으면 이번 주기(10분)는 건너뛴다. 받아 둔 값은 그대로 쓰인다.
+        if (skipNextCycle.getAndSet(false)) {
+            logger.warn("초단기: 기상청 혼잡으로 직전 주기에 하나도 받지 못해 이번 주기는 건너뜁니다(받아 둔 값 유지)")
+            return Mono.empty()
+        }
         // 직전 주기가 기상청 연결 실패로 끝났으면 어차피 보낼 첫 요청(첫 tmef 의 T1H) 1건으로 먼저 떠본다
         return reachability.probeThen(
             "초단기",
@@ -185,6 +194,8 @@ class UltraGridForecastService(
             .flatMap { listOfGrids ->
                 if (listOfGrids.isEmpty()) {
                     logger.warn("초단기 전체 데이터가 비어 있어 기존 캐시를 유지합니다.")
+                    // 혼잡해서 하나도 못 받았고 받아 둔 값이 있으면 다음 주기 하나를 쉰다(요청 42건 이상을 덜 보냄)
+                    if (loadGovernor.isBusy && ultraTMEFGridMap.isNotEmpty()) skipNextCycle.set(true)
                     return@flatMap Mono.empty<Void>()
                 }
                 // 이번 주기에 못 받은 시각은 직전에 받아 둔 값을 유지한다. 받은 것만으로 통째로 바꾸면 그 시각이 응답에서 사라진다
