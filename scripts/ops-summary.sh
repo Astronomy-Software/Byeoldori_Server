@@ -42,9 +42,16 @@ warns=$(count '|= "\"severity\":\"WARN\""')
 kma_504=$(count '|= "504 Gateway Timeout"')
 kma_timeout=$(count '|= "ReadTimeoutException"')
 
+# 기상청 혼잡 모드(KmaLoadGovernor): 들어간 횟수, 나온 횟수, 나올 때 적은 머문 시간(초)의 합, 초단기 주기 건너뜀
+busy_enter=$(count '|= "기상청 혼잡 모드 진입"')
+busy_exit=$(count '|= "기상청 혼잡 모드 해제"')
+busy_secs=$(curl -s --max-time 30 -G "$LOKI" --data-urlencode "query=sum(sum_over_time(${SEL} |= \"기상청 혼잡 모드 해제\" | regexp \"머문 시간 (?P<sec>[0-9]+)초\" | unwrap sec [${HOURS}h]))"   | grep -o '"value":[[^]]*]' | grep -o '"[0-9.]*"]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0)
+busy_skip=$(count '|= "혼잡으로 직전 주기에 하나도 받지 못해"')
+
 echo "별도리 수집 요약 — 지난 ${HOURS}시간 ($(TZ=Asia/Seoul date '+%F %H:%M') KST 기준)"
 echo "실황    주기 ${live_cycles} / 성공 ${live_ok} ($(pct "$live_ok" "$live_cycles")) / 요소 일부 실패 ${live_partial} / 주기 전체 실패 ${live_fail}"
 echo "초단기  주기 ${ultra_cycles} / 성공 ${ultra_ok} ($(pct "$ultra_ok" "$ultra_cycles")) / 못 받은 시각 ${ultra_skip} / 직전 값 유지 ${ultra_kept} / 전부 실패 ${ultra_empty} / 재시도 소진 ${ultra_fail}"
 echo "단기    주기 ${short_cycles} / 성공 ${short_ok} ($(pct "$short_ok" "$short_cycles")) / 못 받은 시각 ${short_skip} / 직전 값 유지 ${short_kept} / 재시도 소진 ${short_fail}"
 echo "중기    수집 ${mid_cycles} / 재시도 소진 ${mid_fail}"
 echo "로그    ERROR ${errors} / WARN ${warns} / 기상청 504 ${kma_504} / 응답 시간 초과 ${kma_timeout}"
+echo "혼잡    진입 ${busy_enter} / 해제 ${busy_exit} / 머문 시간 합 $(( busy_secs / 60 ))분(해제된 것만) / 초단기 주기 건너뜀 ${busy_skip}"

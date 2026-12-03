@@ -120,4 +120,30 @@ class KmaLoadGovernorTest {
 
         assertThat(g.isBusy).`as`("3건 중 504 2건 = 67%").isTrue()
     }
+
+    @Test
+    fun `혼잡 모드에 들어가고 나올 때만 한 줄씩 남기고, 나올 때 머문 시간을 적는다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(KmaLoadGovernor::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            val clock = MutableClock()
+            val g = KmaLoadGovernor(clock)
+            repeat(14) { g.onSuccess() }
+            repeat(6) { g.onFailure(status(504)) }       // 20건 중 6건 → 진입
+            repeat(30) { g.onFailure(status(504)) }      // 계속 혼잡 → 더 남기지 않음
+            assertThat(g.isBusy).isTrue()
+            clock.now = clock.now.plusSeconds(301)       // 5분이 지나 표본이 빠짐 → 해제
+            assertThat(g.isBusy).isFalse()
+            assertThat(g.isBusy).isFalse()               // 다시 물어도 더 남기지 않음
+
+            val msgs = appender.list.map { it.formattedMessage }
+            assertThat(msgs).hasSize(2)
+            assertThat(msgs[0]).startsWith("기상청 혼잡 모드 진입: 최근 5분 응답 20건 중 혼잡 신호 6건(30%)")
+            assertThat(msgs[1]).startsWith("기상청 혼잡 모드 해제: 머문 시간 301초")
+            assertThat(appender.list[0].level.toString()).isEqualTo("WARN")
+        } finally {
+            logger.detachAppender(appender)
+        }
+    }
 }
