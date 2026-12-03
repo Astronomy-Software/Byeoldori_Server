@@ -14,13 +14,16 @@ import java.time.Duration
 class WeatherData(
     @Qualifier("weatherApiClient")
     private val weatherApiClient: WebClient,
-    private val weatherApiProperties: WeatherApiProperties  // API Key 주입
+    private val weatherApiProperties: WeatherApiProperties,  // API Key 주입
+    private val loadGovernor: KmaLoadGovernor = KmaLoadGovernor(),
 ) {
     private val logger = LoggerFactory.getLogger(this::class.java)
     // AuthKey ".env"에서 가져옴
     private val weatherApiKey: String by lazy { weatherApiProperties.key }
     // 응답 도중 연결이 끊긴 요청을 다시 보내기까지 기다리는 시간(테스트에서 줄인다)
     internal var transientRetryDelay: Duration = Duration.ofSeconds(2)
+    // 기상청이 혼잡할 때 다시 보내기까지 기다리는 시간(테스트에서 줄인다)
+    internal var busyRetryDelay: Duration = KmaLoadGovernor.BUSY_RETRY_DELAY
 
     /**
      * 응답 도중 연결이 끊긴 경우(PrematureClose 등)만 잠깐 뒤 한 번 더 요청한다.
@@ -41,13 +44,19 @@ class WeatherData(
      * (동시 21건도 전부 0.5초 — 동시 요청 수와 무관한, 요청 단위의 무작위 실패). 요청 하나가 실패하면 그 시각(tmef) 전체가 빠져
      * 초단기 시각 단위 실패가 45%였다. 그 밖의 HTTP 오류(500·503 등)와 연결 단계 실패는 다시 보내지 않는다.
      */
-    private fun Mono<String>.retryGatewayBusy(label: String): Mono<String> =
+    // 기상청이 혼잡하면(KmaLoadGovernor) 다시 보내는 간격을 늘린다. 간격은 구독할 때 정한다.
+    private fun Mono<String>.retryGatewayBusy(label: String): Mono<String> = Mono.defer {
         retryWhen(
-            Retry.fixedDelay(GATEWAY_RETRIES, transientRetryDelay)
+            Retry.fixedDelay(GATEWAY_RETRIES, loadGovernor.retryDelay(transientRetryDelay, busyRetryDelay))
                 .filter(KmaFailures::isGatewayBusy)
                 .doBeforeRetry { logger.info("$label 기상청 응답 지연으로 다시 요청합니다(${it.totalRetries() + 1}/$GATEWAY_RETRIES): ${KmaFailures.describe(it.failure())}") }
                 .onRetryExhaustedThrow { _, signal -> signal.failure() }
         )
+    }
+
+    // 시도 하나마다 기상청 응답 결과를 기록한다(다시 보낸 요청도 각각 센다)
+    private fun Mono<String>.recordLoad(): Mono<String> =
+        doOnNext { loadGovernor.onSuccess() }.doOnError { loadGovernor.onFailure(it) }
 
     // 실황 조회
     fun fetchLiveWeather(tmfc: String, vars: String): Mono<String> {
@@ -61,6 +70,7 @@ class WeatherData(
             }
             .retrieve()
             .bodyToMono(String::class.java)
+            .recordLoad()
             .retryGatewayBusy("실황 vars=$vars")
     }
 
@@ -76,6 +86,7 @@ class WeatherData(
             }
             .retrieve()
             .bodyToMono(String::class.java)
+            .recordLoad()
             .retryTransientOnce("초단기예보 tmef=$tmef vars=$vars")
             .retryGatewayBusy("초단기예보 tmef=$tmef vars=$vars")
             // 구독 시작 시점에 로그
@@ -106,6 +117,7 @@ class WeatherData(
             }
             .retrieve()
             .bodyToMono(String::class.java)
+            .recordLoad()
             .retryTransientOnce("단기예보 tmef=$tmef vars=$vars")
             .retryGatewayBusy("단기예보 tmef=$tmef vars=$vars")
             // 구독 시작 시점에 로그

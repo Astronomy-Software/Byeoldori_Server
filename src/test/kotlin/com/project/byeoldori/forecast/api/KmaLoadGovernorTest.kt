@@ -1,0 +1,123 @@
+package com.project.byeoldori.forecast.api
+
+import com.project.byeoldori.forecast.config.WeatherApiProperties
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Test
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpMethod
+import org.springframework.http.HttpStatus
+import org.springframework.web.reactive.function.client.ClientResponse
+import org.springframework.web.reactive.function.client.WebClient
+import org.springframework.web.reactive.function.client.WebClientRequestException
+import org.springframework.web.reactive.function.client.WebClientResponseException
+import reactor.core.publisher.Mono
+import java.net.ConnectException
+import java.net.URI
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 기상청 혼잡 판단: 최근 5분 응답 중 504·502·503·응답 시간 초과가 30% 이상(20건 이상일 때)이면 혼잡.
+ * 혼잡하면 동시 처리 수는 절반(최소 1), 다시 보내는 간격은 늘린다(횟수는 그대로).
+ */
+class KmaLoadGovernorTest {
+
+    private class MutableClock(var now: Instant = Instant.parse("2026-12-03T01:00:00Z")) : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId?) = this
+        override fun instant() = now
+    }
+
+    private fun status(code: Int) = WebClientResponseException.create(code, "x", HttpHeaders.EMPTY, ByteArray(0), null)
+    private fun timeout() = WebClientRequestException(
+        java.util.concurrent.TimeoutException("response timeout"), HttpMethod.GET, URI("https://apihub.kma.go.kr/x"), HttpHeaders(),
+    )
+
+    @Test
+    fun `응답이 적으면 혼잡으로 보지 않고, 혼잡 신호가 30퍼센트를 넘으면 혼잡이다`() {
+        val g = KmaLoadGovernor(MutableClock())
+        repeat(19) { g.onFailure(status(504)) }
+        assertThat(g.isBusy).`as`("19건뿐").isFalse()
+
+        val h = KmaLoadGovernor(MutableClock())
+        repeat(14) { h.onSuccess() }
+        repeat(6) { h.onFailure(status(504)) }        // 20건 중 6건 = 30%
+        assertThat(h.isBusy).isTrue()
+        assertThat(h.concurrency(5)).isEqualTo(2)
+        assertThat(h.concurrency(3)).isEqualTo(1)
+        assertThat(h.concurrency(1)).isEqualTo(1)
+        assertThat(h.retryDelay(Duration.ofSeconds(2))).isEqualTo(KmaLoadGovernor.BUSY_RETRY_DELAY)
+
+        val calm = KmaLoadGovernor(MutableClock())
+        repeat(15) { calm.onSuccess() }
+        repeat(5) { calm.onFailure(status(504)) }     // 25%
+        assertThat(calm.isBusy).isFalse()
+        assertThat(calm.concurrency(5)).isEqualTo(5)
+        assertThat(calm.retryDelay(Duration.ofSeconds(2))).isEqualTo(Duration.ofSeconds(2))
+    }
+
+    @Test
+    fun `503 과 응답 시간 초과는 혼잡 신호이고, 500 과 연결 단계 실패는 아니다`() {
+        val g = KmaLoadGovernor(MutableClock())
+        repeat(10) { g.onFailure(status(503)) }
+        repeat(10) { g.onFailure(timeout()) }
+        assertThat(g.isBusy).isTrue()
+
+        val n = KmaLoadGovernor(MutableClock())
+        repeat(20) { n.onSuccess() }
+        repeat(20) { n.onFailure(status(500)) }
+        repeat(20) {
+            n.onFailure(WebClientRequestException(ConnectException("refused"), HttpMethod.GET, URI("https://apihub.kma.go.kr/x"), HttpHeaders()))
+        }
+        assertThat(n.isBusy).`as`("성공 20건만 셈").isFalse()
+    }
+
+    @Test
+    fun `5분이 지난 응답은 판단에서 빠진다`() {
+        val clock = MutableClock()
+        val g = KmaLoadGovernor(clock)
+        repeat(20) { g.onFailure(status(504)) }
+        assertThat(g.isBusy).isTrue()
+        clock.now = clock.now.plusSeconds(301)
+        assertThat(g.isBusy).isFalse()
+    }
+
+    @Test
+    fun `혼잡하면 WeatherData 는 다시 보내는 간격을 늘리고 횟수는 그대로다`() {
+        val calls = AtomicInteger()
+        val times = mutableListOf<Long>()
+        val client = WebClient.builder().baseUrl("https://apihub.kma.go.kr").exchangeFunction { _ ->
+            times += System.nanoTime()
+            if (calls.getAndIncrement() < 2) Mono.just(ClientResponse.create(HttpStatus.GATEWAY_TIMEOUT).build())
+            else Mono.just(ClientResponse.create(HttpStatus.OK).body("ok").build())
+        }.build()
+        val busy = KmaLoadGovernor(MutableClock()).apply { repeat(20) { onFailure(status(504)) } }
+        val wd = WeatherData(client, WeatherApiProperties("test-key"), busy).also {
+            it.transientRetryDelay = Duration.ofMillis(5)
+            it.busyRetryDelay = Duration.ofMillis(250)
+        }
+
+        assertThat(wd.fetchShortForecast("2026120302", "2026120303", "TMP").block()).isEqualTo("ok")
+        assertThat(calls.get()).isEqualTo(3)                                   // 처음 + 다시 2번(횟수 그대로)
+        val gaps = times.zipWithNext { a, b -> (b - a) / 1_000_000 }
+        assertThat(gaps).allSatisfy { assertThat(it).isGreaterThanOrEqualTo(200) }   // 혼잡할 때의 간격
+    }
+
+    @Test
+    fun `WeatherData 는 시도마다 결과를 기록한다(다시 보낸 요청도 각각)`() {
+        val calls = AtomicInteger()
+        val client = WebClient.builder().baseUrl("https://apihub.kma.go.kr").exchangeFunction { _ ->
+            if (calls.getAndIncrement() < 2) Mono.just(ClientResponse.create(HttpStatus.GATEWAY_TIMEOUT).build())
+            else Mono.just(ClientResponse.create(HttpStatus.OK).body("ok").build())
+        }.build()
+        val g = KmaLoadGovernor(MutableClock(), minSamples = 3, busyRatio = 0.6)
+        val wd = WeatherData(client, WeatherApiProperties("test-key"), g).also { it.transientRetryDelay = Duration.ofMillis(5) }
+
+        wd.fetchUltraShortForecast("202612030130", "202612030200", "T1H").block()
+
+        assertThat(g.isBusy).`as`("3건 중 504 2건 = 67%").isTrue()
+    }
+}
