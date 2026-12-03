@@ -91,6 +91,9 @@ class UploadedFileService(
         }
     }
 
+    // 게시글·일정·프로필 중 하나라도 이 URL 을 참조하는지
+    fun isReferenced(url: String): Boolean = isStillReferenced(url)
+
     private fun isStillReferenced(url: String): Boolean =
         postImageRepo.existsByUrl(url) ||
             calendarImageRepo.existsByUrl(url) ||
