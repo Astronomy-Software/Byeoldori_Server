@@ -1,5 +1,6 @@
 package com.project.byeoldori.forecast.api
 
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import org.springframework.web.reactive.function.client.WebClientResponseException
 import java.time.Clock
@@ -20,6 +21,10 @@ class KmaLoadGovernor(
     private val busyRatio: Double = 0.3,
 ) {
     private val samples = ArrayDeque<Pair<Long, Boolean>>()   // (시각 ms, 혼잡 신호였는지)
+    private val log = LoggerFactory.getLogger(KmaLoadGovernor::class.java)
+    // 혼잡 상태가 바뀔 때만 로그를 남긴다(요청마다 찍지 않음). 진입 시각을 기억해 해제 때 머문 시간을 적는다.
+    private var busyState = false
+    private var busySince = 0L
 
     fun onSuccess() = record(false)
 
@@ -30,11 +35,7 @@ class KmaLoadGovernor(
 
     @get:Synchronized
     val isBusy: Boolean
-        get() {
-            prune(clock.millis())
-            if (samples.size < minSamples) return false
-            return samples.count { it.second }.toDouble() / samples.size >= busyRatio
-        }
+        get() = evaluate(clock.millis())
 
     /** 동시에 처리할 수. 혼잡하면 절반(최소 1). */
     fun concurrency(base: Int): Int = if (isBusy) maxOf(1, base / 2) else base
@@ -46,8 +47,28 @@ class KmaLoadGovernor(
     private fun record(busy: Boolean) {
         val now = clock.millis()
         samples.addLast(now to busy)
-        prune(now)
         while (samples.size > MAX_SAMPLES) samples.removeFirst()
+        evaluate(now)
+    }
+
+    // 지금 혼잡한지 계산하고, 상태가 바뀌었으면 한 줄 남긴다(호출부가 동기화한다)
+    private fun evaluate(now: Long): Boolean {
+        prune(now)
+        val total = samples.size
+        val bad = samples.count { it.second }
+        val busy = total >= minSamples && bad.toDouble() / total >= busyRatio
+        if (busy != busyState) {
+            if (busy) {
+                busySince = now
+                log.warn("기상청 혼잡 모드 진입: 최근 {}분 응답 {}건 중 혼잡 신호 {}건({}%) — 재요청 간격을 늘리고 동시 처리 수를 줄인다",
+                    window.toMinutes(), total, bad, bad * 100 / total)
+            } else {
+                val stayed = (now - busySince) / 1000
+                log.info("기상청 혼잡 모드 해제: 머문 시간 {}초, 최근 {}분 응답 {}건 중 혼잡 신호 {}건", stayed, window.toMinutes(), total, bad)
+            }
+            busyState = busy
+        }
+        return busy
     }
 
     private fun prune(now: Long) {
