@@ -11,7 +11,9 @@ import java.util.ArrayDeque
  * 기상청이 혼잡한지(최근 응답 중 504·503·응답 시간 초과 비율) 보고, 혼잡하면 우리 요청을 덜 몰리게 한다.
  * 기상청 지연이 이틀째 이어지는 동안(하루 504 2,700건) 단기 수집은 한 번에 최대 55건, 실패마다 2초 뒤 두 번씩 다시 보냈다.
  * 혼잡할 때만: 동시에 처리하는 시각 수를 줄이고, 다시 보내는 간격을 늘린다(횟수는 그대로 — 다시 보내면 대부분 성공한다).
- * 판단: 최근 [window] 안의 응답이 [minSamples] 건 이상이고, 그중 혼잡 신호 비율이 [busyRatio] 이상.
+ * 판단: 최근 [window] 안의 응답이 [minSamples] 건 이상이고, 그중 혼잡 신호 비율이 [busyRatio] 이상이면 들어간다.
+ * 나올 때는 기준을 낮춘다([exitRatio] 미만, 또는 [window] 동안 응답이 없을 때). 같은 기준을 쓰면 30% 근처에서
+ * 몇 초 만에 들어갔다 나오기를 되풀이했다(2026-12-03 17:23 진입 → 2초 뒤 해제).
  */
 @Component
 class KmaLoadGovernor(
@@ -19,6 +21,7 @@ class KmaLoadGovernor(
     private val window: Duration = Duration.ofMinutes(5),
     private val minSamples: Int = 20,
     private val busyRatio: Double = 0.3,
+    private val exitRatio: Double = 0.15,
 ) {
     private val samples = ArrayDeque<Pair<Long, Boolean>>()   // (시각 ms, 혼잡 신호였는지)
     private val log = LoggerFactory.getLogger(KmaLoadGovernor::class.java)
@@ -56,7 +59,13 @@ class KmaLoadGovernor(
         prune(now)
         val total = samples.size
         val bad = samples.count { it.second }
-        val busy = total >= minSamples && bad.toDouble() / total >= busyRatio
+        val ratio = if (total == 0) 0.0 else bad.toDouble() / total
+        val busy = if (busyState) {
+            // 혼잡 중: 응답이 없어졌거나(5분 동안 조용), 충분한 응답에서 비율이 나오는 기준 아래로 내려가야 나온다
+            !(total == 0 || (total >= minSamples && ratio < exitRatio))
+        } else {
+            total >= minSamples && ratio >= busyRatio
+        }
         if (busy != busyState) {
             if (busy) {
                 busySince = now
