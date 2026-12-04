@@ -18,6 +18,9 @@ import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 
 // 단일 격자 셀 구조 (ShortGridCell)
 // TMP: 기온, TMX: 최고기온, TMN: 최저기온, VEC: 풍향, WSD: 풍속,
@@ -79,6 +82,15 @@ class ShortGridForecastService(
     @Volatile
     private var shortTMEFIssue: Map<String, String> = emptyMap()
     private val logger = LoggerFactory.getLogger(this::class.java)
+
+    // 직전 정규 주기의 발표시각, 요청한 시각 목록, 그중 못 받은 시각. 보충 수집(refillMissing)이 못 받은 시각만 같은 발표로 다시 받는다.
+    private data class LastCycle(val tmfc: String, val wanted: List<String>, val missing: List<String>)
+    @Volatile
+    private var lastCycle: LastCycle? = null
+    // 정규 주기와 보충 수집이 같은 맵을 읽고-고쳐-바꾸므로, 합치는 순간은 하나씩만 한다(서로의 결과를 덮어쓰지 않게)
+    private val mergeLock = Any()
+    private val cycleRunning = AtomicBoolean(false)
+    private val refillRunning = AtomicBoolean(false)
 
     /**
      * (1) 단일 tmef에 대한 단기예보 격자 데이터 가져오기
@@ -166,7 +178,8 @@ class ShortGridForecastService(
      */
     fun fetchShortGrids(
         tmfc: String,
-        tmefList: List<String>
+        tmefList: List<String>,
+        tag: String = "단기",
     ): Mono<List<Pair<String, MutableList<MutableList<ShortGridCell>>>>> {
         // 아직 성공한 tmef 가 없는데 연결 단계 실패가 이어지면 남은 tmef 는 호출하지 않고 이번 주기를 중단한다(재시도는 스케줄러가 간격을 늘려서).
         // 하나라도 성공했으면 실패한 tmef 만 건너뛰고 부분 결과를 반영한다.
@@ -180,14 +193,14 @@ class ShortGridForecastService(
                     .onErrorResume { e ->
                         circuit.onFailure(e)
                         // 이 tmef 만 건너뛰고 나머지는 반영하는 처리된 실패라 WARN(주기 전체 실패는 updateAll 에서 ERROR)
-                        logger.warn("단기 tmef=$tmef 로드 실패, 건너뜀: ${KmaFailures.describe(e)}")
+                        logger.warn("$tag tmef=$tmef 로드 실패, 건너뜀: ${KmaFailures.describe(e)}")
                         Mono.empty()
                     }
             }, loadGovernor.concurrency(5))  // KMA API 과부하 방지: 최대 5개 tmef 동시 처리(기상청이 혼잡하면 절반)
             .collectList()
             .flatMap { list ->
                 if (circuit.isOpen) {
-                    Mono.error(KmaUnreachableException("단기: 기상청 연결 실패가 이어져 이번 주기 중단 (성공 ${list.size}/${tmefList.size})"))
+                    Mono.error(KmaUnreachableException("$tag: 기상청 연결 실패가 이어져 이번 주기 중단 (성공 ${list.size}/${tmefList.size})"))
                 } else {
                     Mono.just(list)
                 }
@@ -210,6 +223,8 @@ class ShortGridForecastService(
             probe = { weatherData.fetchShortForecast(tmfc, tmefList.first(), ForecastElement.TMP) },
             cycle = { fetchShortGrids(tmfc, tmefList) }
         )
+            .doOnSubscribe { cycleRunning.set(true) }
+            .doFinally { cycleRunning.set(false) }
             .flatMap { listOfGrids ->
                 if (listOfGrids.isEmpty()) {
                     logger.warn("단기 전체 데이터가 비어 있어 기존 캐시를 유지합니다.")
@@ -218,19 +233,22 @@ class ShortGridForecastService(
                 // 이번 주기에 못 받은 시각은 직전에 받아 둔 값을 유지한다. 받은 것만으로 통째로 바꾸면 그 시각이 응답에서 사라진다
                 // (2026-11-30 기상청 504 가 잦은 동안 초단기 6시간 중 2시간만 내려갔다). 요청 목록에 없는 지난 시각은 버린다.
                 val fetched = listOfGrids.toMap()
-                val previous = shortTMEFGridMap
-                val previousIssue = shortTMEFIssue
                 val wanted = tmefList.distinct()
-                val newMap = LinkedHashMap<String, MutableList<MutableList<ShortGridCell>>>(wanted.size)
-                val newIssue = HashMap<String, String>(wanted.size)
                 val kept = ArrayList<String>()
-                wanted.forEach { tmef ->
-                    val grid = fetched[tmef] ?: previous[tmef]?.also { kept += tmef } ?: return@forEach
-                    newMap[tmef] = grid
-                    (if (tmef in fetched) tmfc else previousIssue[tmef])?.let { newIssue[tmef] = it }
+                val newMap = LinkedHashMap<String, MutableList<MutableList<ShortGridCell>>>(wanted.size)
+                synchronized(mergeLock) {
+                    val previous = shortTMEFGridMap
+                    val previousIssue = shortTMEFIssue
+                    val newIssue = HashMap<String, String>(wanted.size)
+                    wanted.forEach { tmef ->
+                        val grid = fetched[tmef] ?: previous[tmef]?.also { kept += tmef } ?: return@forEach
+                        newMap[tmef] = grid
+                        (if (tmef in fetched) tmfc else previousIssue[tmef])?.let { newIssue[tmef] = it }
+                    }
+                    shortTMEFGridMap = newMap  // 원자적 참조 교체
+                    shortTMEFIssue = newIssue
+                    lastCycle = LastCycle(tmfc, wanted, wanted.filter { it !in fetched })
                 }
-                shortTMEFGridMap = newMap  // 원자적 참조 교체
-                shortTMEFIssue = newIssue
                 logger.info("모든 short tmef 데이터 업데이트 완료. 결과 개수: ${listOfGrids.size}")
                 if (kept.isNotEmpty()) {
                     logger.warn("단기 {}개 시각을 이번 주기에 못 받아 직전 값을 유지합니다: {}", kept.size, kept)
@@ -246,6 +264,75 @@ class ShortGridForecastService(
                 logger.warn("단기 전체 데이터 업데이트 실패: ${KmaFailures.describe(e)}")  // 재시도·최종 실패 ERROR 는 GridForecastScheduler 가 남긴다
             }
             .then()
+    }
+
+    /**
+     * 직전 정규 주기에 못 받은 시각만 같은 발표(tmfc)로 한 번 더 받는다(주기 사이에 스케줄러가 정해진 횟수만 부른다).
+     * - 직전 주기의 발표가 [expectedTmfc] 와 다르면(새 발표를 아직 못 받았거나 이미 지난 발표) 하지 않는다.
+     * - 정규 주기가 도는 중이거나 다른 보충이 도는 중이면 하지 않는다.
+     * - 최근 기상청 실패 비율이 [skipRatio] 이상이면 하지 않는다(부담을 늘리지 않게). 동시 수·재요청 간격은 정규 주기와 같은 규칙.
+     * - 받은 시각에는 그 발표시각을 붙이고, 그 사이 정규 주기가 새 발표를 반영했으면 결과를 버린다.
+     * 반환: 이번에 채운 시각 수.
+     */
+    fun refillMissing(
+        expectedTmfc: String,
+        now: LocalDateTime = LocalDateTime.now(),
+        skipRatio: Double = REFILL_SKIP_RATIO,
+    ): Mono<Int> {
+        val cycle = lastCycle ?: return Mono.just(0)
+        if (cycle.tmfc != expectedTmfc) return Mono.just(0)
+        // 이미 지난 시각은 응답에서 빠지므로 받지 않는다(지금 정시는 받는다)
+        val thisHour = now.format(HOUR_KEY)
+        val targets = cycle.missing.filter { it >= thisHour }
+        if (targets.isEmpty()) return Mono.just(0)
+        if (cycleRunning.get()) {
+            logger.info("[단기 보충] 정규 수집이 도는 중이라 건너뜀")
+            return Mono.just(0)
+        }
+        val ratio = loadGovernor.recentBadRatio()
+        if (ratio != null && ratio >= skipRatio) {
+            logger.info("[단기 보충] 최근 기상청 실패 비율 {}% 라 건너뜀(못 받은 시각 {}개)", (ratio * 100).toInt(), targets.size)
+            return Mono.just(0)
+        }
+        if (!refillRunning.compareAndSet(false, true)) return Mono.just(0)
+        logger.info("[단기 보충] 시작: tmfc={}, 못 받은 시각 {}개, 기상청 요청 {}건", cycle.tmfc, targets.size, targets.size * ELEMENTS_PER_TMEF)
+        return fetchShortGrids(cycle.tmfc, targets, "단기 보충")
+            .map { got -> mergeRefill(cycle.tmfc, got) }
+            .onErrorResume { e ->
+                logger.warn("[단기 보충] 실패: {}", KmaFailures.describe(e))
+                Mono.just(0)
+            }
+            .doFinally { refillRunning.set(false) }
+    }
+
+    private fun mergeRefill(tmfc: String, got: List<Pair<String, MutableList<MutableList<ShortGridCell>>>>): Int {
+        val newMap: LinkedHashMap<String, MutableList<MutableList<ShortGridCell>>>
+        val remaining: List<String>
+        val filled: Map<String, MutableList<MutableList<ShortGridCell>>>
+        synchronized(mergeLock) {
+            val cycle = lastCycle
+            if (cycle == null || cycle.tmfc != tmfc) {
+                logger.info("[단기 보충] 그 사이 새 발표({})를 반영해 tmfc={} 보충 결과는 버림", cycle?.tmfc, tmfc)
+                return 0
+            }
+            filled = got.toMap().filterKeys { it in cycle.missing }
+            if (filled.isEmpty()) {
+                logger.info("[단기 보충] tmfc={}: {}개 중 0개 채움, 남은 {}개", tmfc, cycle.missing.size, cycle.missing.size)
+                return 0
+            }
+            val current = shortTMEFGridMap
+            val issue = HashMap(shortTMEFIssue)
+            newMap = LinkedHashMap(cycle.wanted.size)
+            cycle.wanted.forEach { tmef -> (filled[tmef] ?: current[tmef])?.let { newMap[tmef] = it } }
+            filled.keys.forEach { issue[it] = tmfc }
+            shortTMEFGridMap = newMap
+            shortTMEFIssue = issue
+            remaining = cycle.missing.filter { it !in filled }
+            lastCycle = cycle.copy(missing = remaining)
+            logger.info("[단기 보충] tmfc={}: {}개 중 {}개 채움, 남은 {}개", tmfc, cycle.missing.size, filled.size, remaining.size)
+        }
+        snapshotStore.saveAsync(ForecastSnapshotKind.SHORT, tmfc, newMap, ShortGridCellCodec, remaining.isEmpty())
+        return filled.size
     }
 
     /**
@@ -362,6 +449,13 @@ class ShortGridForecastService(
      * Iterable 버전의 zip 헬퍼 함수
      * 여러 Mono의 결과를 List로 결합한 후 combinator 함수를 통해 최종 결과를 생성합니다.
      */
+    companion object {
+        // 최근 5분 응답의 혼잡 신호 비율이 이 이상이면 보충 수집을 건너뛴다(혼잡 모드 진입 기준 30% 보다 높을 때만)
+        const val REFILL_SKIP_RATIO = 0.5
+        private const val ELEMENTS_PER_TMEF = 11
+        private val HOUR_KEY: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHH")
+    }
+
     private fun <T, R> zipMonos(
         monos: Iterable<Mono<T>>,
         combinator: (List<T>) -> R
