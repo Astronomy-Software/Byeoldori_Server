@@ -32,7 +32,7 @@ services:
     container_name: grafana
     restart: always
     logging: *default-logging
-    mem_limit: 200m
+    mem_limit: 512m # 200m 에서는 짧은 시간에 요청이 몰리면 메모리 부족으로 재시작했다
     env_file:
       - ./monitoring/secrets.env # 배포 시 Actions가 생성 (Discord 웹훅 등)
     environment:
