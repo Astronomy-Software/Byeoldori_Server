@@ -140,6 +140,14 @@ class GridForecastScheduler(
         )
     }
 
+    // 단기예보 보충: 정규 수집(02:15부터 3시간마다) 뒤 1시간·2시간째(xx:20)에, 직전 수집에서 못 받은 시각만 같은 발표로 다시 받는다.
+    // 기상청이 느린 날 못 받은 시각이 다음 발표까지 3시간 동안 이전 발표 값으로 남는 것을 줄인다. 재시도 없이 한 번씩만(주기당 최대 2번).
+    @Scheduled(cron = "0 20 0,1,3,4,6,7,9,10,12,13,15,16,18,19,21,22 * * *", zone = "Asia/Seoul")
+    fun refillShortForecast() {
+        shortGridForecastService.refillMissing(getTMFCTimeForShort(LocalDateTime.now()))
+            .subscribe(null) { e -> logger.warn("[단기 보충] 오류: ${KmaFailures.describe(e)}") }
+    }
+
     // 중기 예보 수집·병합·저장. 기상청은 2026-11-26 부터 18시 하루 한 번 발표한다(ForecastTimeUtil.getExpectedMidTmfc).
     // 발표 직후에는 아직 없어서 18:40 에 받고, 없으면 19:40 에 한 번 더 받는다. 기대한 발표분이 이미 있으면 기상청을 부르지 않는다.
     // 06:40·07:40 은 전날 저녁 수집이 모두 실패했을 때 다시 받는 자리다(전날 18시분이 있으면 그냥 건너뛴다).

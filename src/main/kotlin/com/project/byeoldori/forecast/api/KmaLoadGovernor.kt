@@ -40,6 +40,16 @@ class KmaLoadGovernor(
     val isBusy: Boolean
         get() = evaluate(clock.millis())
 
+    /** 최근 [window] 응답 중 혼잡 신호 비율. 응답이 [minSamples] 건보다 적으면 판단하지 않는다(null). */
+    @Synchronized
+    fun recentBadRatio(): Double? {
+        val now = clock.millis()
+        evaluate(now)
+        val total = samples.size
+        if (total < minSamples) return null
+        return samples.count { it.second }.toDouble() / total
+    }
+
     /** 동시에 처리할 수. 혼잡하면 절반(최소 1). */
     fun concurrency(base: Int): Int = if (isBusy) maxOf(1, base / 2) else base
 
