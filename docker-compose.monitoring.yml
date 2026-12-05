@@ -42,6 +42,18 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       # Grafana 자체 지표(/metrics)는 Prometheus 가 수집하지 않는다(prometheus.yml). 켜 두면 로그인 없이 열리므로 끈다.
       GF_METRICS_ENABLED: "false"
+      # Cloudflare Access 로 로그인한 사용자를 Grafana 에 바로 들인다(Access 가 붙여 주는 서명된 JWT 헤더를 검증).
+      # 팀 이름·애플리케이션 AUD 는 VM 의 .env 에서 받는다. 값이 없으면 꺼진 채로 둔다(기존 Grafana 로그인만).
+      # Access 정책을 통과한 사람만 이 헤더를 받으므로 그 사람에게 Admin 을 준다. 헤더가 없는 요청은 기존 로그인 그대로.
+      GF_AUTH_JWT_ENABLED: ${GRAFANA_CF_ACCESS_ENABLED:-false}
+      GF_AUTH_JWT_HEADER_NAME: Cf-Access-Jwt-Assertion
+      GF_AUTH_JWT_EMAIL_CLAIM: email
+      GF_AUTH_JWT_USERNAME_CLAIM: email
+      GF_AUTH_JWT_JWK_SET_URL: https://${GRAFANA_CF_ACCESS_TEAM:-none}.cloudflareaccess.com/cdn-cgi/access/certs
+      GF_AUTH_JWT_CACHE_TTL: 60m
+      GF_AUTH_JWT_EXPECT_CLAIMS: '{"aud":["${GRAFANA_CF_ACCESS_AUD:-none}"],"iss":"https://${GRAFANA_CF_ACCESS_TEAM:-none}.cloudflareaccess.com"}'
+      GF_AUTH_JWT_AUTO_SIGN_UP: "true"
+      GF_AUTH_JWT_ROLE_ATTRIBUTE_PATH: "'Admin'"
     ports:
       - "127.0.0.1:3000:3000" # nginx 리버스프록시 전용(외부 미개방)
     volumes:
