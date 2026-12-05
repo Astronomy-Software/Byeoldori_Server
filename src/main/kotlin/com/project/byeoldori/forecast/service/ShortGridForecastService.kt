@@ -279,16 +279,17 @@ class ShortGridForecastService(
         now: LocalDateTime = LocalDateTime.now(),
         skipRatio: Double = REFILL_SKIP_RATIO,
     ): Mono<Int> {
+        // 정규 수집이 길어져(기상청이 느린 날 1시간 넘게) 아직 도는 중이면 건너뛴다. 이 경우 직전 발표가 기대와 달라 조용히 끝나므로 먼저 본다
+        if (cycleRunning.get()) {
+            logger.info("[단기 보충] 정규 수집이 도는 중이라 건너뜀")
+            return Mono.just(0)
+        }
         val cycle = lastCycle ?: return Mono.just(0)
         if (cycle.tmfc != expectedTmfc) return Mono.just(0)
         // 이미 지난 시각은 응답에서 빠지므로 받지 않는다(지금 정시는 받는다)
         val thisHour = now.format(HOUR_KEY)
         val targets = cycle.missing.filter { it >= thisHour }
         if (targets.isEmpty()) return Mono.just(0)
-        if (cycleRunning.get()) {
-            logger.info("[단기 보충] 정규 수집이 도는 중이라 건너뜀")
-            return Mono.just(0)
-        }
         val ratio = loadGovernor.recentBadRatio()
         if (ratio != null && ratio >= skipRatio) {
             logger.info("[단기 보충] 최근 기상청 실패 비율 {}% 라 건너뜀(못 받은 시각 {}개)", (ratio * 100).toInt(), targets.size)
