@@ -52,7 +52,8 @@ busy_skip=$(count '|= "혼잡으로 직전 주기에 하나도 받지 못해"')
 
 # 단기 보충 수집(정규 주기에 못 받은 시각만 다시 받음): 실행 횟수, 기상청 요청 수 합, 채운 시각 수 합, 실패 비율이 높아 건너뛴 횟수
 sumv() {   # sumv <줄 필터> <정규식(?P<v>..)>
-  curl -s --max-time 30 -G "$LOKI" --data-urlencode "query=sum(sum_over_time(${SEL} $1 | regexp \"$2\" | unwrap v [${HOURS}h]))"     | grep -o '"value":[[^]]*]' | grep -o '"[0-9.]*"]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0
+  curl -s --max-time 30 -G "$LOKI" --data-urlencode "query=sum(sum_over_time(${SEL} $1 | regexp \"$2\" | unwrap v [${HOURS}h]))" \
+    | grep -o '"value":\[[^]]*\]' | grep -o '"[0-9.]*"\]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0
 }
 refill_runs=$(count '|= "[단기 보충] 시작"')
 refill_calls=$(sumv '|= "[단기 보충] 시작"' '기상청 요청 (?P<v>[0-9]+)건')
