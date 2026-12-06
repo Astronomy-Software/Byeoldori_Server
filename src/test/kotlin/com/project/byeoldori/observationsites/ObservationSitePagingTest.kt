@@ -25,6 +25,15 @@ class ObservationSitePagingTest {
     }
 
     @Test
+    fun `page 는 1000 까지 받고 넘으면 500 대신 400(InvalidInputException)`() {
+        assertThat(ObservationSiteController.sanitize(PageRequest.of(1000, 20)).pageNumber).isEqualTo(1000)
+        for (bad in listOf(1001, Int.MAX_VALUE)) {
+            org.assertj.core.api.Assertions.assertThatThrownBy { ObservationSiteController.sanitize(PageRequest.of(bad, 100)) }
+                .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+        }
+    }
+
+    @Test
     fun `size 는 100 을 넘지 않는다`() {
         assertThat(ObservationSiteController.sanitize(PageRequest.of(0, 2000)).pageSize).isEqualTo(100)
         assertThat(ObservationSiteController.sanitize(PageRequest.of(0, 100)).pageSize).isEqualTo(100)

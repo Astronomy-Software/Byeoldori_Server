@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.post.controller
 
 import com.project.byeoldori.common.web.ApiResponse
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.domain.PostSearchBy
 import com.project.byeoldori.community.common.domain.PostSortBy
 import com.project.byeoldori.community.like.dto.*
@@ -8,10 +9,12 @@ import com.project.byeoldori.community.like.service.LikeService
 import com.project.byeoldori.community.common.domain.PostType
 import com.project.byeoldori.community.post.dto.*
 import com.project.byeoldori.community.post.service.PostService
+import com.project.byeoldori.community.post.service.PostViewCounter
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.user.entity.User
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.tags.Tag
+import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.*
 class PostController(
     private val service: PostService,
     private val likeService: LikeService,
+    private val viewCounter: PostViewCounter,
 ) {
     @PostMapping("/{type}/posts")
     @Operation(summary = "게시글 생성")
@@ -46,9 +50,9 @@ class PostController(
     ): PageResponse<PostSummaryResponse> {
 
         val sort = Sort.by(Sort.Direction.DESC, sortBy.property)
-        // page<0·size<1 이면 PageRequest.of 가 IllegalArgumentException(→500)을 던지고,
-        // 상한이 없으면 ?size=100000 한 번에 전체 글과 부가 쿼리를 메모리에 올린다. 범위를 보정한다.
-        val pageable = PageRequest.of(page.coerceAtLeast(0), size.coerceIn(1, 50), sort)
+        // page 가 음수이거나 너무 크면 400(PublicListLimits). size<1 이면 PageRequest.of 가 IllegalArgumentException(→500)을
+        // 던지고, 상한이 없으면 ?size=100000 한 번에 전체 글과 부가 쿼리를 메모리에 올린다. size 는 범위를 보정한다.
+        val pageable = PageRequest.of(PublicListLimits.page(page), size.coerceIn(1, 50), sort)
 
         return service.list(type, pageable, searchBy, keyword, user)
     }
@@ -57,8 +61,9 @@ class PostController(
     @Operation(summary = "상세 조회")
     fun detail(
         @PathVariable postId: Long,
-        @RequestAttribute("currentUser", required = false) user: User?
-    ): PostResponse = service.detail(postId, user)
+        @RequestAttribute("currentUser", required = false) user: User?,
+        request: HttpServletRequest,
+    ): PostResponse = service.detail(postId, user, viewCounter.viewerOf(request, user))
 
     @PatchMapping("/posts/{postId}")
     @Operation(summary = "수정")

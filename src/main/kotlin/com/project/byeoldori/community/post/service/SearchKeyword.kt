@@ -1,5 +1,7 @@
 package com.project.byeoldori.community.post.service
 
+import com.project.byeoldori.common.web.PublicListLimits
+
 /**
  * 커뮤니티 제목·본문 검색어 정리.
  *
@@ -23,9 +25,12 @@ object SearchKeyword {
     data object Empty : Plan
 
     fun plan(raw: String): Plan {
-        val cleaned = raw.replace(BOOLEAN_OPERATORS, " ").trim().replace(Regex("\\s+"), " ")
-        if (cleaned.isEmpty()) return Empty
-        val terms = cleaned.split(' ')
+        // 연산자를 공백으로 바꾼 뒤에 단어를 세야 "가+나+다..." 처럼 연산자로 이어 붙인 검색어도 앞의 5단어로 묶인다
+        val terms = raw.replace(BOOLEAN_OPERATORS, " ").trim().split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .take(PublicListLimits.MAX_KEYWORD_WORDS)
+        if (terms.isEmpty()) return Empty
+        val cleaned = terms.joinToString(" ")
         return if (terms.all { it.length < NGRAM_TOKEN_SIZE }) {
             Like(escapeLike(cleaned))
         } else {
@@ -33,6 +38,7 @@ object SearchKeyword {
         }
     }
 
-    private fun escapeLike(s: String): String =
+    /** LIKE 패턴용 이스케이프(escape '!' 와 함께 쓴다). 닉네임 검색처럼 plan 을 거치지 않는 LIKE 도 이것을 쓴다. */
+    fun escapeLike(s: String): String =
         s.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 }

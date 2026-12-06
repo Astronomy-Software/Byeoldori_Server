@@ -57,11 +57,16 @@ class PostInputValidationTest @Autowired constructor(
     private val targetRepo: ContentTargetRepository,
 ) {
     private val storage: StorageService = mock(StorageService::class.java)
+    // 처음 보는 조회자로 취급(24시간 중복 판정은 PostViewCounterTest 에서 본다)
+    private val viewCounter: PostViewCounter = mock(PostViewCounter::class.java).also {
+        `when`(it.firstView(org.mockito.ArgumentMatchers.anyLong(), anyString())).thenReturn(true)
+    }
     private val postService by lazy {
         PostService(
             postRepo, reviewRepo, eduRepo, imgRepo, freePostRepo, siteRepo, likeRepo, ratingRepo, storage,
             ContentTargetService(targetRepo), mock(EducationProgramRepository::class.java),
             UploadedFileService(uploadedRepo, imgRepo, calendarImageRepo, userRepo, storage, 120, 1_000_000),
+            viewCounter,
         )
     }
 
@@ -164,8 +169,8 @@ class PostInputValidationTest @Autowired constructor(
         val writer = user(4); val reader = user(5)
         val id = postService.create(writer, PostType.FREE, PostCreateRequest(title = "t", content = "c"))
 
-        assertThat(postService.detail(id, writer).viewCount).isZero()
-        assertThat(postService.detail(id, reader).viewCount).isEqualTo(1)
+        assertThat(postService.detail(id, writer, "u:${writer.id}").viewCount).isZero()
+        assertThat(postService.detail(id, reader, "u:${reader.id}").viewCount).isEqualTo(1)
         em.flush(); em.clear()
         assertThat(postRepo.findById(id).get().viewCount).isEqualTo(1)
     }

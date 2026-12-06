@@ -64,7 +64,9 @@ class PublicReadAccessTest {
     )
     @Import(
         SecurityConfig::class, JwtAuthenticationFilter::class, RateLimitFilter::class, ClientIpResolver::class,
-        PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class
+        PublicReadRateLimitFilter::class, PublicReadRateLimitFilterRegistration::class,
+        PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class,
+        com.project.byeoldori.common.web.GlobalExceptionHandler::class,
     )
     @org.springframework.data.web.config.EnableSpringDataWebSupport
     class TestApp {
@@ -81,10 +83,12 @@ class PublicReadAccessTest {
     @MockitoBean lateinit var siteService: ObservationSiteService
     @MockitoBean lateinit var savedSiteService: UserSavedSiteService
     @MockitoBean lateinit var userLookup: CachedUserLookupService
+    @MockitoBean lateinit var viewCounter: com.project.byeoldori.community.post.service.PostViewCounter
 
     @Autowired lateinit var context: WebApplicationContext
     @Autowired lateinit var objectMapper: ObjectMapper
     @Autowired lateinit var jwt: JwtUtil
+    @Autowired lateinit var redis: StringRedisTemplate
 
     private lateinit var mvc: MockMvc
     private val alice = User(id = 1, email = "alice@test.com", passwordHash = "x", name = "앨리스", phone = "010")
@@ -96,13 +100,13 @@ class PublicReadAccessTest {
     @BeforeEach
     fun setUp() {
         mvc = MockMvcBuilders.webAppContextSetup(context).apply<org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder>(springSecurity()).build()
-        reset(postService, commentService, siteService, userLookup)
+        reset(postService, commentService, siteService, userLookup, redis)
         `when`(userLookup.findByEmail("alice@test.com")).thenReturn(alice)
 
         val emptyPosts = PageResponse<PostSummaryResponse>(emptyList(), 0, 20, 0, 0)
         `when`(postService.list(anyK(), anyK(), anyK(), anyK(), anyK())).thenReturn(emptyPosts)
         `when`(postService.listReviewsBySite(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK())).thenReturn(emptyPosts)
-        `when`(postService.detail(ArgumentMatchers.anyLong(), anyK())).thenReturn(samplePost())
+        `when`(postService.detail(ArgumentMatchers.anyLong(), anyK(), anyK())).thenReturn(samplePost())
         `when`(commentService.list(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK()))
             .thenReturn(PageResponse<CommentResponse>(emptyList(), 0, 15, 0, 0))
         `when`(siteService.getAllSites(anyK())).thenReturn(org.springframework.data.domain.PageImpl(emptyList<ObservationSiteResponseDto>()))
@@ -131,6 +135,14 @@ class PublicReadAccessTest {
     }
 
     @Test
+    fun `비로그인 HEAD 도 공개 주소 7곳은 GET 과 같이 200, 그 밖은 401`() {
+        publicGets.forEach { assertThat(status(HttpMethod.HEAD, it)).describedAs(it).isEqualTo(200) }
+        assertThat(status(HttpMethod.HEAD, "/community/posts/1", "not-a-jwt")).isEqualTo(200)
+        assertThat(status(HttpMethod.HEAD, "/community/home/reviews")).isEqualTo(401)
+        assertThat(status(HttpMethod.HEAD, "/me/saved-sites")).isEqualTo(401)
+    }
+
+    @Test
     fun `비로그인 POST 작성과 홈, 내 저장 관측지는 401`() {
         assertThat(status(HttpMethod.POST, "/community/REVIEW/posts")).isEqualTo(401)
         assertThat(status(HttpMethod.GET, "/community/home/reviews")).isEqualTo(401)
@@ -141,7 +153,7 @@ class PublicReadAccessTest {
     fun `만료된 토큰으로 공개 GET 은 200 이고 서비스에 user=null 이 넘어간다`() {
         val expired = JwtUtil(SECRET, accessExpMs = -10_000, refreshExpMs = 1_209_600_000).generateAccessToken("alice@test.com")
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, expired)).describedAs(it).isEqualTo(200) }
-        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull())
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull(), anyK())
         verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.isNull())
 
         // 공개 주소가 아닌 곳에서는 만료 토큰이 그대로 401
@@ -184,8 +196,47 @@ class PublicReadAccessTest {
     fun `유효한 토큰으로 공개 GET 은 서비스에 그 사용자가 넘어간다`() {
         val token = jwt.generateAccessToken("alice@test.com")
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, token)).describedAs(it).isEqualTo(200) }
-        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice))
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice), anyK())
         verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.eq(alice))
+    }
+
+    @Test
+    fun `아주 큰 page 는 비로그인 공개 목록에서 500 이 아니라 400 과 공통 오류 본문`() {
+        for (path in listOf(
+            "/community/EDUCATION/posts?page=2147483647&size=50",
+            "/community/FREE/posts?page=-1",
+            "/observationsites?page=2147483647",
+            "/observationsites?page=1001",
+            "/observationsites?page=-1",   // Pageable 이 0 으로 바꾸기 전 원래 값으로 거른다
+        )) {
+            val res = mvc.perform(request(HttpMethod.GET, path)).andReturn().response
+            assertThat(res.status).describedAs(path).isEqualTo(400)
+            val body = objectMapper.readTree(res.contentAsString)
+            assertThat(body["success"].asBoolean()).describedAs(path).isFalse()
+            assertThat(body["code"].asText()).describedAs(path).isEqualTo("INVALID_INPUT_VALUE")
+            assertThat(body["message"].asText()).describedAs(path).contains("페이지 번호")
+        }
+        // 경계값은 정상
+        assertThat(status(HttpMethod.GET, "/observationsites?page=1000")).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/community/FREE/posts?page=1000")).isEqualTo(200)
+    }
+
+    @Test
+    fun `공개 조회 한도는 JWT 판정 뒤에 센다 - 활성 계정은 빼고, 서명만 맞는 탈퇴·없는 계정은 비로그인으로 센다`() {
+        val key = listOf("rate:public:127.0.0.1")
+        val incr = RateLimitFilter.INCR_WITH_TTL
+
+        assertThat(status(HttpMethod.GET, "/community/posts/1", jwt.generateAccessToken("alice@test.com"))).isEqualTo(200)
+        verify(redis, org.mockito.Mockito.never()).execute(ArgumentMatchers.eq(incr), ArgumentMatchers.eq(key), ArgumentMatchers.eq("60"))
+
+        val gone = User(id = 9, email = "gone@test.com", passwordHash = "x", name = "g", phone = "019").apply { deletedAt = LocalDateTime.now() }
+        `when`(userLookup.findByEmail("gone@test.com")).thenReturn(gone)
+        assertThat(status(HttpMethod.GET, "/community/posts/1", jwt.generateAccessToken("gone@test.com"))).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/community/posts/1", jwt.generateAccessToken("nobody@test.com"))).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/community/posts/1")).isEqualTo(200)
+        verify(redis, org.mockito.Mockito.times(3)).execute(ArgumentMatchers.eq(incr), ArgumentMatchers.eq(key), ArgumentMatchers.eq("60"))
+        // 컨트롤러도 세 요청 모두 비로그인(user=null)으로 받았다
+        verify(postService, org.mockito.Mockito.times(3)).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull(), anyK())
     }
 
     @Test

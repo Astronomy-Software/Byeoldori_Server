@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.comment.service
 
 import com.project.byeoldori.common.exception.*
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.comment.domain.Comment
 import com.project.byeoldori.community.comment.dto.CommentResponse
 import com.project.byeoldori.community.comment.repository.CommentRepository
@@ -61,8 +62,8 @@ class CommentService(
 
     @Transactional(readOnly = true)
     fun list(postId: Long, page: Int, size: Int, user: User?): PageResponse<CommentResponse> {
-        // require 는 IllegalArgumentException(→500)이라 범위 밖 값은 거부 대신 보정한다(size 상한 포함).
-        val safePage = page.coerceAtLeast(0)
+        // page 는 0..PublicListLimits.MAX_PAGE 밖이면 400. size 는 거부 대신 보정한다(상한 포함).
+        val safePage = PublicListLimits.page(page)
         val safeSize = size.coerceIn(1, 100)
 
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(글 상세와 같은 규칙)
@@ -142,10 +143,19 @@ class CommentService(
         if (comment.post.id != postId) throw InvalidInputException(ErrorCode.INVALID_COMMENT_FOR_POST.message)
     }
 
+    // 삭제된 댓글은 누가 썼는지 드러내지 않는다(작성자 id·닉네임·프로필 사진).
+    // authorId 는 앱(Moshi)이 null 을 받지 않는 Long 으로 읽으므로 null 대신 0 을 준다(실제 사용자 id 는 1부터).
     private fun Comment.toResponse(isLiked: Boolean, exposeProfileImage: Boolean = true) = CommentResponse(
-        id = this.id!!, authorId = this.author.id, authorNickname = this.author.nickname,
-        authorProfileImageUrl = if (exposeProfileImage) this.author.profileImageUrl else null, content = if (this.deleted) "삭제된 댓글입니다." else this.content,
+        id = this.id!!,
+        authorId = if (this.deleted) DELETED_AUTHOR_ID else this.author.id,
+        authorNickname = if (this.deleted) null else this.author.nickname,
+        authorProfileImageUrl = if (exposeProfileImage && !this.deleted) this.author.profileImageUrl else null,
+        content = if (this.deleted) "삭제된 댓글입니다." else this.content,
         createdAt = this.createdAt, parentId = this.parent?.id, depth = this.depth, deleted = this.deleted,
         likeCount = this.likeCount, liked = isLiked
     )
+
+    companion object {
+        const val DELETED_AUTHOR_ID = 0L
+    }
 }

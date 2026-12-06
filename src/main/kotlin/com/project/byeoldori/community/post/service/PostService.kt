@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.post.service
 
 import com.project.byeoldori.common.exception.*
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.domain.*
 import com.project.byeoldori.community.common.dto.*
 import com.project.byeoldori.community.common.service.StorageService
@@ -20,6 +21,8 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.*
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Service
 @Transactional
@@ -36,6 +39,7 @@ class PostService(
     private val contentTargetService: ContentTargetService,
     private val educationProgramRepository: EducationProgramRepository,
     private val uploadedFiles: UploadedFileService,
+    private val viewCounter: PostViewCounter,
 ) {
 
     /**
@@ -156,20 +160,26 @@ class PostService(
         user: User? = null
     ): PageResponse<PostSummaryResponse> {
 
-        val postPage = if (keyword.isNullOrBlank()) {
+        // 앞뒤 공백 제거, 50자 초과는 400(PublicListLimits). 제목·본문은 SearchKeyword.plan 이 연산자를 지운 뒤
+        // 앞의 5단어만 쓰고, 닉네임은 가운데 공백까지 글자 그대로 찾는다
+        val term = PublicListLimits.keywordWithinLength(keyword)
+        val postPage = if (term == null) {
             postRepo.findVisibleByType(type, pageable)
         } else if (searchBy == PostSearchBy.NICKNAME) {
-            postRepo.findVisibleByTypeAndAuthorNickname(type, keyword.trim(), pageable)
+            // % _ 가 와일드카드로 동작하지 않게 이스케이프한다(쿼리의 escape '!')
+            postRepo.findVisibleByTypeAndAuthorNickname(type, SearchKeyword.escapeLike(term), pageable)
         } else {
             // native query는 ORDER BY를 직접 명시 → Sort 없는 Pageable 전달
             val unsorted = PageRequest.of(pageable.pageNumber, pageable.pageSize)
-            when (val plan = SearchKeyword.plan(keyword)) {
+            when (val plan = SearchKeyword.plan(term)) {
                 is SearchKeyword.FullText ->
                     if (searchBy == PostSearchBy.TITLE) postRepo.searchByTitle(type.name, plan.against, unsorted)
                     else postRepo.searchByContent(type.name, plan.against, unsorted)
                 is SearchKeyword.Like ->
+                    // 본문은 LONGTEXT 라 LIKE '%x%' 가 매번 전체 본문을 훑는다(count 쿼리까지 두 번).
+                    // 한 글자 단어만으로 된 본문 검색은 받지 않고, 제목만 LIKE 로 찾는다.
                     if (searchBy == PostSearchBy.TITLE) postRepo.findVisibleByTypeAndTitleLike(type, plan.pattern, pageable)
-                    else postRepo.findVisibleByTypeAndContentLike(type, plan.pattern, pageable)
+                    else throw InvalidInputException(CONTENT_SEARCH_TOO_SHORT)
                 SearchKeyword.Empty -> Page.empty(pageable)
             }
         }
@@ -184,7 +194,7 @@ class PostService(
         if (!siteRepo.existsById(siteId)) throw NotFoundException(ErrorCode.SITE_NOT_FOUND)
         // 같은 시각에 쓴 글끼리도 순서가 페이지마다 바뀌지 않도록 id 를 보조 정렬로 둔다
         val pageable = PageRequest.of(
-            page.coerceAtLeast(0), size.coerceIn(1, 50),
+            PublicListLimits.page(page), size.coerceIn(1, 50),
             Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))
         )
         val postPage = postRepo.findReviewsBySiteId(siteId, pageable)
@@ -222,8 +232,32 @@ class PostService(
         return mapToSummaryResponse(posts, user)
     }
 
+    /**
+     * firstView 로 Redis 에 기록을 잡은 뒤 DB 조회수를 올린다. 증가가 실패하거나 트랜잭션이 커밋되지 못하면
+     * Redis 기록을 지워, 세지 못한 조회 때문에 같은 사람의 다음 조회가 24시간 동안 막히지 않게 한다.
+     */
+    private fun increaseViewCountOrRelease(postId: Long, viewer: String) {
+        val inTransaction = TransactionSynchronizationManager.isSynchronizationActive()
+        if (inTransaction) {
+            TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+                override fun afterCompletion(status: Int) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) viewCounter.release(postId, viewer)
+                }
+            })
+        }
+        try {
+            if (postRepo.increaseViewCount(postId) == 0) throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+        } catch (e: Exception) {
+            if (!inTransaction) viewCounter.release(postId, viewer)
+            throw e
+        }
+    }
+
+    /**
+     * 글 상세. viewer 는 PostViewCounter.viewerOf 가 정한 조회자 키이며, null 이면(봇·SSR·HEAD) 조회수에 넣지 않는다.
+     */
     @Transactional
-    fun detail(postId: Long, user: User? = null): PostResponse {
+    fun detail(postId: Long, user: User? = null, viewer: String? = null): PostResponse {
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(조회수도 올리지 않음)
         eduRepo.findById(postId).orElse(null)?.let { ep ->
             if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
@@ -232,10 +266,10 @@ class PostService(
         }
         val found = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
         // 작성자 본인 조회는 조회수에 넣지 않는다 — 웹 수정 화면이 폼을 채우려고 이 API 를 부르고
-        // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다
-        if (found.author.id != user?.id) {
-            val updated = postRepo.increaseViewCount(postId)
-            if (updated == 0) throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+        // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
+        // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
+        if (viewer != null && found.author.id != user?.id && viewCounter.firstView(postId, viewer)) {
+            increaseViewCountOrRelease(postId, viewer)
         }
 
         // 증가 쿼리가 영속성 컨텍스트를 비우므로 다시 읽어 최신 조회수를 돌려준다
@@ -552,5 +586,9 @@ class PostService(
                 exposeProfileImage = user != null
             )
         }
+    }
+
+    companion object {
+        internal const val CONTENT_SEARCH_TOO_SHORT = "본문 검색어에는 2글자 이상인 단어가 하나 이상 있어야 합니다."
     }
 }

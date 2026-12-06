@@ -1,6 +1,7 @@
 package com.project.byeoldori.observationsites.controller
 
 import com.project.byeoldori.common.web.ApiResponse
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.community.common.dto.toPageResponse
 import com.project.byeoldori.community.post.dto.PostSummaryResponse
@@ -37,8 +38,14 @@ class ObservationSiteController(
 
     @Operation(summary = "모든 관측지 조회", description = "등록된 관측지를 페이지 단위로 반환합니다. (기본 20개, name 정렬)")
     @GetMapping
-    fun getAll(@PageableDefault(size = 20, sort = ["name"]) pageable: Pageable): PageResponse<ObservationSiteResponseDto> =
-        siteService.getAllSites(sanitize(pageable)).toPageResponse()
+    fun getAll(
+        @PageableDefault(size = 20, sort = ["name"]) pageable: Pageable,
+        // Pageable 변환 전 원래 값. Spring Data 는 음수를 0 으로 바꿔 넘기므로 여기서 먼저 검사한다(음수·1000 초과 → 400)
+        @RequestParam(name = "page", required = false) page: Int?,
+    ): PageResponse<ObservationSiteResponseDto> {
+        page?.let { PublicListLimits.page(it) }
+        return siteService.getAllSites(sanitize(pageable)).toPageResponse()
+    }
 
     companion object {
         private val SORTABLE = setOf("name", "id")
@@ -46,10 +53,11 @@ class ObservationSiteController(
 
         // 없는 속성으로 정렬(?sort=foo)하면 PropertyReferenceException 이 캐치올로 가 500 이었다.
         // 허용한 정렬 키만 남기고(없으면 name), size 는 다른 목록 API 처럼 상한을 둔다.
+        // page 는 다른 공개 목록과 같은 상한(PublicListLimits.MAX_PAGE)을 넘으면 400. 음수는 getAll 이 원래 값으로 먼저 거른다.
         internal fun sanitize(pageable: Pageable): Pageable {
             val orders = pageable.sort.filter { it.property in SORTABLE }.toList()
             val sort = if (orders.isEmpty()) Sort.by("name") else Sort.by(orders)
-            return PageRequest.of(pageable.pageNumber, pageable.pageSize.coerceIn(1, MAX_SIZE), sort)
+            return PageRequest.of(PublicListLimits.page(pageable.pageNumber), pageable.pageSize.coerceIn(1, MAX_SIZE), sort)
         }
     }
 
