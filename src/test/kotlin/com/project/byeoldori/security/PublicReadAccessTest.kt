@@ -176,6 +176,10 @@ class PublicReadAccessTest {
             collectKeys(objectMapper.valueToTree(sample), keys)
             assertThat(keys.filter { it.contains("email", true) || it.contains("phone", true) })
                 .describedAs(sample.javaClass.simpleName).isEmpty()
+            // 실명 필드는 없고 닉네임만 노출한다
+            assertThat(keys).describedAs(sample.javaClass.simpleName)
+                .doesNotContain("name", "realName", "userName", "authorName")
+                .contains("authorNickname")
         }
     }
 

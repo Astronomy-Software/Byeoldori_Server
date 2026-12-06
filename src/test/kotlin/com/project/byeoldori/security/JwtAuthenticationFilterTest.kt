@@ -62,6 +62,25 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    fun `공개 조회 주소에서 잘못된 토큰이어도 다음 필터는 한 번만 호출되고 그 예외는 그대로 전파된다`() {
+        val expired = JwtUtil("test-secret-key-for-unit-tests-1234567890", -10_000, 1_209_600_000).generateAccessToken("u@test.com")
+        listOf(jwt.generateRefreshToken("u@test.com"), expired, "not-a-jwt").forEach { token ->
+            var calls = 0
+            val throwingChain = jakarta.servlet.FilterChain { _, _ ->
+                calls++
+                throw IllegalStateException("downstream failure")
+            }
+            val req = MockHttpServletRequest("GET", "/community/posts/1").apply { addHeader("Authorization", "Bearer $token") }
+            val res = MockHttpServletResponse()
+
+            org.assertj.core.api.Assertions.assertThatThrownBy { filter.doFilter(req, res, throwingChain) }
+                .isInstanceOf(IllegalStateException::class.java).hasMessage("downstream failure")
+            assertThat(calls).describedAs(token.take(10)).isEqualTo(1)
+            assertThat(res.contentAsString).isEmpty()
+        }
+    }
+
+    @Test
     fun `refresh 토큰은 여전히 401 이고 위조 토큰은 인증 없이 통과시킨다(기존 동작)`() {
         assertThat(run(jwt.generateRefreshToken("u@test.com")).first.status).isEqualTo(401)
 
