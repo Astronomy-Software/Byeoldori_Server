@@ -86,7 +86,8 @@ class ShortGridForecastService(
     private val logger = LoggerFactory.getLogger(this::class.java)
 
     // 직전 정규 주기의 발표시각, 요청한 시각 목록, 그중 못 받은 시각. 보충 수집(refillMissing)이 못 받은 시각만 같은 발표로 다시 받는다.
-    private data class LastCycle(val tmfc: String, val wanted: List<String>, val missing: List<String>)
+    // busySkips: 이 발표의 보충을 기상청 혼잡 모드라 건너뛴 횟수
+    private data class LastCycle(val tmfc: String, val wanted: List<String>, val missing: List<String>, val busySkips: Int = 0)
     @Volatile
     private var lastCycle: LastCycle? = null
     // 정규 주기와 보충 수집이 같은 맵을 읽고-고쳐-바꾸므로, 합치는 순간은 하나씩만 한다(서로의 결과를 덮어쓰지 않게)
@@ -275,7 +276,8 @@ class ShortGridForecastService(
      * 직전 정규 주기에 못 받은 시각만 같은 발표(tmfc)로 한 번 더 받는다(주기 사이에 스케줄러가 정해진 횟수만 부른다).
      * - 직전 주기의 발표가 [expectedTmfc] 와 다르면(새 발표를 아직 못 받았거나 이미 지난 발표) 하지 않는다.
      * - 정규 주기가 도는 중이거나 다른 보충이 도는 중이면 하지 않는다.
-     * - 최근 기상청 실패 비율이 [skipRatio] 이상이면 하지 않는다(부담을 늘리지 않게). 동시 수·재요청 간격·재요청 예산은 정규 주기와 같은 규칙.
+     * - 최근 기상청 실패 비율이 [skipRatio] 이상이거나 기상청 혼잡 모드(KmaLoadGovernor)면 하지 않는다(부담을 늘리지 않게).
+     *   혼잡으로 건너뛴 횟수는 직전 주기 기록(lastCycle)에 남긴다. 동시 수·재요청 간격·재요청 예산은 정규 주기와 같은 규칙.
      * - 받은 시각에는 그 발표시각을 붙이고, 그 사이 정규 주기가 새 발표를 반영했으면 결과를 버린다.
      * 반환: 이번에 채운 시각 수.
      */
@@ -300,6 +302,16 @@ class ShortGridForecastService(
             logger.info("[단기 보충] 최근 기상청 실패 비율 {}% 라 건너뜀(못 받은 시각 {}개)", (ratio * 100).toInt(), targets.size)
             return Mono.just(0)
         }
+        // 혼잡 모드 중(들어간 뒤 실패 비율이 15% 아래로 내려가기 전)에도 건너뛴다. 실패가 잦을 때 같은 시각을 또 요청하면
+        // 타임아웃만 늘고 채우는 시각은 적었다(2026-12-05~06 보충 회수율 14~22%, 보충 자체도 ReadTimeout).
+        if (loadGovernor.isBusy) {
+            val skips = synchronized(mergeLock) {
+                lastCycle?.takeIf { it.tmfc == cycle.tmfc }?.let { lastCycle = it.copy(busySkips = it.busySkips + 1) }
+                lastCycle?.busySkips ?: 0
+            }
+            logger.info("[단기 보충] 기상청 혼잡 모드라 건너뜀(못 받은 시각 {}개, tmfc={} 보충을 혼잡으로 건너뛴 {}번째)", targets.size, cycle.tmfc, skips)
+            return Mono.just(0)
+        }
         if (!refillRunning.compareAndSet(false, true)) return Mono.just(0)
         logger.info("[단기 보충] 시작: tmfc={}, 못 받은 시각 {}개, 기상청 요청 {}건", cycle.tmfc, targets.size, targets.size * ELEMENTS_PER_TMEF)
         return retryBudgets.withBudget("단기 보충", targets.size * ELEMENTS_PER_TMEF) { fetchShortGrids(cycle.tmfc, targets, "단기 보충") }
@@ -310,6 +322,9 @@ class ShortGridForecastService(
             }
             .doFinally { refillRunning.set(false) }
     }
+
+    /** 직전 정규 주기 발표의 보충을 기상청 혼잡 모드라 건너뛴 횟수. */
+    internal fun refillBusySkips(): Int = lastCycle?.busySkips ?: 0
 
     private fun mergeRefill(tmfc: String, got: List<Pair<String, MutableList<MutableList<ShortGridCell>>>>): Int {
         val newMap: LinkedHashMap<String, MutableList<MutableList<ShortGridCell>>>

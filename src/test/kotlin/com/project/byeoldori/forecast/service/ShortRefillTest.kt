@@ -205,8 +205,63 @@ class ShortRefillTest {
         assertThat(prepared(successes = 10, failures = 10).refillMissing("2026120508", at0820).block()).isEqualTo(0)
         assertThat(calls).isEmpty()
 
-        assertThat(prepared(successes = 11, failures = 9).refillMissing("2026120508", at0820).block()).isEqualTo(1)
+        // 50% 아래여도 혼잡 모드(30% 이상에서 진입)면 건너뛴다 — 아래 혼잡 모드 테스트. 혼잡 모드가 아니면 보충한다
+        assertThat(prepared(successes = 15, failures = 5).refillMissing("2026120508", at0820).block()).isEqualTo(1)
         assertThat(calls.keys).containsExactly("2026120508/2026120512")
+    }
+
+    @Test
+    fun `기상청 혼잡 모드 중에는 실패 비율이 50퍼센트 아래여도 보충을 건너뛰고, 건너뛴 횟수를 직전 주기 기록에 남긴다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(ShortGridForecastService::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        val clock = MutableClock(Instant.parse("2026-12-04T23:20:00Z"))
+        val e504 = WebClientResponseException.create(504, "Gateway Timeout", org.springframework.http.HttpHeaders.EMPTY, ByteArray(0), StandardCharsets.UTF_8)
+        val governor = KmaLoadGovernor(clock)
+        val s = service(governor)
+        s.updateAllShortTMEFData("2026120505", wanted).block()
+        failing += setOf("2026120508/2026120511", "2026120508/2026120512")
+        s.updateAllShortTMEFData("2026120508", wanted).block()
+        failing.clear()
+        repeat(11) { governor.onSuccess() }
+        repeat(9) { governor.onFailure(e504) }                           // 9/20 = 45% → 혼잡 모드 진입(보충 기준 50% 아래)
+        assertThat(governor.isBusy).isTrue()
+        calls.clear()
+
+        logger.addAppender(appender)
+        try {
+            assertThat(s.refillMissing("2026120508", at0820).block()).isEqualTo(0)
+            repeat(25) { governor.onSuccess() }                          // 9/45 = 20% → 아직 혼잡(15% 미만이어야 해제)
+            assertThat(governor.isBusy).isTrue()
+            assertThat(s.refillMissing("2026120508", at0820.plusHours(1)).block()).isEqualTo(0)
+        } finally {
+            logger.detachAppender(appender)
+        }
+        assertThat(calls).isEmpty()
+        assertThat(s.refillBusySkips()).isEqualTo(2)
+        val skipped = appender.list.filter { it.formattedMessage.startsWith("[단기 보충]") }
+        assertThat(skipped.map { it.formattedMessage }).containsExactly(
+            "[단기 보충] 기상청 혼잡 모드라 건너뜀(못 받은 시각 2개, tmfc=2026120508 보충을 혼잡으로 건너뛴 1번째)",
+            "[단기 보충] 기상청 혼잡 모드라 건너뜀(못 받은 시각 2개, tmfc=2026120508 보충을 혼잡으로 건너뛴 2번째)",
+        )
+        assertThat(skipped.map { it.level.toString() }).containsOnly("INFO")
+
+        // 혼잡이 풀리면(5분 동안 응답이 없어 표본이 빠짐) 다음 보충은 그대로 돌고, 건너뛴 횟수는 남은 시각과 함께 유지된다
+        clock.now = clock.now.plusSeconds(301)
+        assertThat(governor.isBusy).isFalse()
+        failing += "2026120508/2026120512"
+        assertThat(s.refillMissing("2026120508", at0820).block()).isEqualTo(1)
+        assertThat(calls.keys).containsExactlyInAnyOrder("2026120508/2026120511", "2026120508/2026120512")
+        assertThat(s.refillBusySkips()).isEqualTo(2)
+
+        // 새 발표의 정규 주기는 기록을 새로 시작한다
+        s.updateAllShortTMEFData("2026120511", wanted).block()
+        assertThat(s.refillBusySkips()).isEqualTo(0)
+    }
+
+    private class MutableClock(var now: Instant) : Clock() {
+        override fun getZone(): ZoneId = ZoneId.of("UTC")
+        override fun withZone(zone: ZoneId?) = this
+        override fun instant() = now
     }
 
     @Test
