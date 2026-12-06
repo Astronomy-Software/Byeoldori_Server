@@ -64,7 +64,7 @@ class ObservationSiteController(
         @PathVariable id: Long,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "20") size: Int,
-        @RequestAttribute("currentUser") user: User
+        @RequestAttribute("currentUser", required = false) user: User?
     ): PageResponse<PostSummaryResponse> = postService.listReviewsBySite(id, page, size, user)
 
     @Operation(summary = "관측지 검색", description = "키워드가 포함된 관측지 이름으로 검색합니다.")

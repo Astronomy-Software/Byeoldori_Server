@@ -42,7 +42,7 @@ class PostController(
         @RequestParam(defaultValue = "LATEST") sortBy: PostSortBy,
         @RequestParam(required = false) keyword: String?,
         @RequestParam(required = false, defaultValue = "TITLE") searchBy: PostSearchBy,
-        @RequestAttribute("currentUser") user: User
+        @RequestAttribute("currentUser", required = false) user: User?
     ): PageResponse<PostSummaryResponse> {
 
         val sort = Sort.by(Sort.Direction.DESC, sortBy.property)
@@ -57,7 +57,7 @@ class PostController(
     @Operation(summary = "상세 조회")
     fun detail(
         @PathVariable postId: Long,
-        @RequestAttribute("currentUser") user: User
+        @RequestAttribute("currentUser", required = false) user: User?
     ): PostResponse = service.detail(postId, user)
 
     @PatchMapping("/posts/{postId}")

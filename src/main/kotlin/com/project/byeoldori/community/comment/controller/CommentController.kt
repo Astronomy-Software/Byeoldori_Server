@@ -40,7 +40,7 @@ class CommentController(
         @PathVariable postId: Long,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "15") size: Int,
-        @RequestAttribute("currentUser") user: User
+        @RequestAttribute("currentUser", required = false) user: User?
     ): PageResponse<CommentResponse> = service.list(postId, page, size, user)
 
     @DeleteMapping("/posts/{postId}/comments/{commentId}")

@@ -3,6 +3,7 @@ package com.project.byeoldori.config
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.security.JwtAuthenticationFilter
+import com.project.byeoldori.security.PublicReadPaths
 import com.project.byeoldori.security.RateLimitFilter
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.context.annotation.Bean
@@ -83,6 +84,9 @@ class SecurityConfig(
                     // 헤더를 안 보내므로 인증 뒤에 두면 로그인 사용자도 파일을 볼 수 없다.
                     // 업로드(POST /files/image, /files/upload, /files/json)는 아래 authenticated 로 유지.
                     .requestMatchers(HttpMethod.GET, "/files/**").permitAll()
+                    // 관측지·커뮤니티 조회는 검색 엔진 색인을 위해 비로그인도 열람 가능(읽기 전용).
+                    // 쓰기 계열과 /community/home/*, /me/** 는 아래 authenticated 로 유지된다.
+                    .requestMatchers(HttpMethod.GET, *PublicReadPaths.PATTERNS).permitAll()
                     .anyRequest().authenticated()
             }
             .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter::class.java)

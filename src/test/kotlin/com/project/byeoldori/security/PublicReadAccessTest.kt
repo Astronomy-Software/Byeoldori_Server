@@ -1,0 +1,190 @@
+package com.project.byeoldori.security
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.project.byeoldori.community.comment.controller.CommentController
+import com.project.byeoldori.community.comment.dto.CommentResponse
+import com.project.byeoldori.community.comment.service.CommentService
+import com.project.byeoldori.community.common.domain.PostType
+import com.project.byeoldori.community.common.dto.PageResponse
+import com.project.byeoldori.community.like.service.LikeService
+import com.project.byeoldori.community.post.controller.PostController
+import com.project.byeoldori.community.post.dto.PostResponse
+import com.project.byeoldori.community.post.dto.PostSummaryResponse
+import com.project.byeoldori.community.post.service.PostService
+import com.project.byeoldori.config.SecurityConfig
+import com.project.byeoldori.observationsites.controller.ObservationSiteController
+import com.project.byeoldori.observationsites.controller.UserSavedSiteController
+import com.project.byeoldori.observationsites.dto.ObservationSiteDetailDto
+import com.project.byeoldori.observationsites.dto.ObservationSiteResponseDto
+import com.project.byeoldori.observationsites.service.ObservationSiteService
+import com.project.byeoldori.observationsites.service.UserSavedSiteService
+import com.project.byeoldori.user.entity.User
+import com.project.byeoldori.user.service.CachedUserLookupService
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.mockito.ArgumentMatchers
+import org.mockito.Mockito.`when`
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.reset
+import org.mockito.Mockito.verify
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration
+import org.springframework.boot.autoconfigure.http.HttpMessageConvertersAutoConfiguration
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration
+import org.springframework.boot.autoconfigure.web.servlet.WebMvcAutoConfiguration
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Import
+import org.springframework.data.redis.core.StringRedisTemplate
+import org.springframework.http.HttpMethod
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity
+import org.springframework.test.context.bean.override.mockito.MockitoBean
+import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import org.springframework.web.context.WebApplicationContext
+import java.time.LocalDateTime
+
+/**
+ * 관측지·커뮤니티 조회 주소는 로그인 없이 열람할 수 있어야 한다(검색 엔진 색인용).
+ * 실제 SecurityConfig·JWT 필터를 올리고 서비스만 mock 으로 둔다. 쓰기·홈·내 정보 계열은 계속 인증을 요구한다.
+ */
+@SpringBootTest(
+    classes = [PublicReadAccessTest.TestApp::class],
+    properties = ["cors.allowed-origins=http://localhost"]
+)
+class PublicReadAccessTest {
+
+    @ImportAutoConfiguration(
+        JacksonAutoConfiguration::class,
+        HttpMessageConvertersAutoConfiguration::class,
+        WebMvcAutoConfiguration::class
+    )
+    @Import(
+        SecurityConfig::class, JwtAuthenticationFilter::class, RateLimitFilter::class, ClientIpResolver::class,
+        PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class
+    )
+    @org.springframework.data.web.config.EnableSpringDataWebSupport
+    class TestApp {
+        @Bean
+        fun jwtUtil() = JwtUtil(SECRET, accessExpMs = 3_600_000, refreshExpMs = 1_209_600_000)
+
+        @Bean
+        fun redis(): StringRedisTemplate = mock(StringRedisTemplate::class.java)
+    }
+
+    @MockitoBean lateinit var postService: PostService
+    @MockitoBean lateinit var commentService: CommentService
+    @MockitoBean lateinit var likeService: LikeService
+    @MockitoBean lateinit var siteService: ObservationSiteService
+    @MockitoBean lateinit var savedSiteService: UserSavedSiteService
+    @MockitoBean lateinit var userLookup: CachedUserLookupService
+
+    @Autowired lateinit var context: WebApplicationContext
+    @Autowired lateinit var objectMapper: ObjectMapper
+    @Autowired lateinit var jwt: JwtUtil
+
+    private lateinit var mvc: MockMvc
+    private val alice = User(id = 1, email = "alice@test.com", passwordHash = "x", name = "앨리스", phone = "010")
+
+    // Kotlin 의 non-null 파라미터에 Mockito 매처를 쓰기 위한 도우미
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> anyK(): T { ArgumentMatchers.any<T>(); return null as T }
+
+    @BeforeEach
+    fun setUp() {
+        mvc = MockMvcBuilders.webAppContextSetup(context).apply<org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder>(springSecurity()).build()
+        reset(postService, commentService, siteService, userLookup)
+        `when`(userLookup.findByEmail("alice@test.com")).thenReturn(alice)
+
+        val emptyPosts = PageResponse<PostSummaryResponse>(emptyList(), 0, 20, 0, 0)
+        `when`(postService.list(anyK(), anyK(), anyK(), anyK(), anyK())).thenReturn(emptyPosts)
+        `when`(postService.listReviewsBySite(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK())).thenReturn(emptyPosts)
+        `when`(postService.detail(ArgumentMatchers.anyLong(), anyK())).thenReturn(samplePost())
+        `when`(commentService.list(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK()))
+            .thenReturn(PageResponse<CommentResponse>(emptyList(), 0, 15, 0, 0))
+        `when`(siteService.getAllSites(anyK())).thenReturn(org.springframework.data.domain.PageImpl(emptyList<ObservationSiteResponseDto>()))
+        `when`(siteService.getSiteDetailById(ArgumentMatchers.anyLong())).thenReturn(ObservationSiteDetailDto(1, "관측지", 37.0, 127.0, 0, 0, 0.0))
+        `when`(siteService.searchByName(anyK())).thenReturn(emptyList())
+    }
+
+    private fun samplePost() = PostResponse(
+        id = 1, type = PostType.REVIEW, title = "t", content = "c", authorId = 1, authorNickname = "n",
+        images = emptyList(), viewCount = 0, likeCount = 0, commentCount = 0,
+        createdAt = LocalDateTime.now(), updatedAt = LocalDateTime.now()
+    )
+
+    private fun status(method: HttpMethod, path: String, token: String? = null): Int =
+        mvc.perform(request(method, path).apply { token?.let { header("Authorization", "Bearer $it") } })
+            .andReturn().response.status
+
+    private val publicGets = listOf(
+        "/observationsites", "/observationsites/1", "/observationsites/1/reviews", "/observationsites/name?keyword=a",
+        "/community/REVIEW/posts", "/community/posts/1", "/community/posts/1/comments"
+    )
+
+    @Test
+    fun `비로그인 GET 공개 주소 7곳은 200`() {
+        publicGets.forEach { assertThat(status(HttpMethod.GET, it)).describedAs(it).isEqualTo(200) }
+    }
+
+    @Test
+    fun `비로그인 POST 작성과 홈, 내 저장 관측지는 401`() {
+        assertThat(status(HttpMethod.POST, "/community/REVIEW/posts")).isEqualTo(401)
+        assertThat(status(HttpMethod.GET, "/community/home/reviews")).isEqualTo(401)
+        assertThat(status(HttpMethod.GET, "/me/saved-sites")).isEqualTo(401)
+    }
+
+    @Test
+    fun `만료된 토큰으로 공개 GET 은 200 이고 서비스에 user=null 이 넘어간다`() {
+        val expired = JwtUtil(SECRET, accessExpMs = -10_000, refreshExpMs = 1_209_600_000).generateAccessToken("alice@test.com")
+        publicGets.forEach { assertThat(status(HttpMethod.GET, it, expired)).describedAs(it).isEqualTo(200) }
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull())
+        verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.isNull())
+
+        // 공개 주소가 아닌 곳에서는 만료 토큰이 그대로 401
+        assertThat(status(HttpMethod.GET, "/community/home/reviews", expired)).isEqualTo(401)
+        assertThat(status(HttpMethod.GET, "/me/saved-sites", expired)).isEqualTo(401)
+    }
+
+    @Test
+    fun `깨진 토큰으로도 공개 GET 은 200 이다`() {
+        assertThat(status(HttpMethod.GET, "/community/posts/1", "not-a-jwt")).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/community/home/reviews", "not-a-jwt")).isEqualTo(401)
+    }
+
+    @Test
+    fun `유효한 토큰으로 공개 GET 은 서비스에 그 사용자가 넘어간다`() {
+        val token = jwt.generateAccessToken("alice@test.com")
+        publicGets.forEach { assertThat(status(HttpMethod.GET, it, token)).describedAs(it).isEqualTo(200) }
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice))
+        verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.eq(alice))
+    }
+
+    @Test
+    fun `PostResponse·CommentResponse·PostSummaryResponse JSON 에 email·phone 필드가 없다`() {
+        val now = LocalDateTime.now()
+        val samples = listOf<Any>(
+            samplePost(),
+            CommentResponse(1, 1, "n", null, "c", now, null, 0, false, 0),
+            PostSummaryResponse(1, PostType.REVIEW, "t", 1, "n", null, null, null, 0, 0, 0, now)
+        )
+        samples.forEach { sample ->
+            val keys = mutableSetOf<String>()
+            collectKeys(objectMapper.valueToTree(sample), keys)
+            assertThat(keys.filter { it.contains("email", true) || it.contains("phone", true) })
+                .describedAs(sample.javaClass.simpleName).isEmpty()
+        }
+    }
+
+    private fun collectKeys(node: JsonNode, out: MutableSet<String>) {
+        node.fieldNames().forEach { out += it }
+        node.forEach { collectKeys(it, out) }
+    }
+
+    companion object {
+        const val SECRET = "test-secret-key-for-unit-tests-1234567890"
+    }
+}

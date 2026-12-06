@@ -47,7 +47,7 @@ class JwtAuthenticationFilter(
                     // 2. typ 클레임이 access인지 검증. refresh 토큰으로는 인증 거부.
                     if (!jwtUtil.isTokenType(token, "access")) {
                         logger.warn("access 토큰이 아닌 토큰으로 인증 시도 - IP: ${request.remoteAddr}")
-                        sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, "유효하지 않은 토큰입니다.")
+                        rejectToken(request, response, filterChain, "유효하지 않은 토큰입니다.")
                         return
                     }
                     val userEmail = jwtUtil.extractEmail(token)
@@ -65,15 +65,15 @@ class JwtAuthenticationFilter(
                 }
             } catch (e: ExpiredJwtException) {
                 logger.warn("Access Token 만료 - IP: ${request.remoteAddr}")
-                sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, "Access Token이 만료되었습니다.")
+                rejectToken(request, response, filterChain, "Access Token이 만료되었습니다.")
                 return
             } catch (e: SignatureException) {
                 logger.warn("JWT 서명 오류 발생 - IP: ${request.remoteAddr}")
-                sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, "잘못된 서명입니다.")
+                rejectToken(request, response, filterChain, "잘못된 서명입니다.")
                 return
             } catch (e: MalformedJwtException) {
                 logger.warn("JWT 형식 오류 발생 - IP: ${request.remoteAddr}")
-                sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, "잘못된 토큰 형식입니다.")
+                rejectToken(request, response, filterChain, "잘못된 토큰 형식입니다.")
                 return
             } catch (e: Exception) {
                 // 사용자 조회 중 DB 장애(커넥션 풀 고갈·DB 재시작 등)는 토큰 문제가 아니다.
@@ -85,7 +85,7 @@ class JwtAuthenticationFilter(
                     return
                 }
                 logger.error("알 수 없는 JWT 인증 오류 - IP: ${request.remoteAddr}", e)
-                sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, "인증에 실패했습니다.")
+                rejectToken(request, response, filterChain, "인증에 실패했습니다.")
                 return
             }
         }
@@ -97,6 +97,22 @@ class JwtAuthenticationFilter(
         return if (header != null && header.startsWith("Bearer ")) {
             header.substring(7)
         } else null
+    }
+
+    // 토큰이 만료·위조·형식 오류여도 공개 조회 주소(PublicReadPaths)에서는 비로그인으로 계속 진행한다.
+    // 그 밖의 주소는 기존대로 401. (사용자 속성·인증 정보는 설정하지 않는다)
+    private fun rejectToken(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+        message: String
+    ) {
+        SecurityContextHolder.clearContext()
+        if (PublicReadPaths.matches(request)) {
+            filterChain.doFilter(request, response)
+        } else {
+            sendErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED, message)
+        }
     }
 
     private fun sendErrorResponse(response: HttpServletResponse, status: Int, message: String) {
