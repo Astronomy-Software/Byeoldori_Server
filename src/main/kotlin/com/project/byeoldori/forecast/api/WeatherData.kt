@@ -45,22 +45,32 @@ class WeatherData(
      * 초단기 시각 단위 실패가 45%였다. 그 밖의 HTTP 오류(500·503 등)와 연결 단계 실패는 다시 보내지 않는다.
      */
     // 기상청이 혼잡하면(KmaLoadGovernor) 다시 보내는 간격을 늘린다. 간격은 구독할 때 정한다.
-    // 수집 주기가 예산(KmaRetryBudget, Reactor Context)을 붙였으면 다시 보낼 때마다 예산을 한 건씩 쓰고,
-    // 예산이 다 떨어졌으면 다시 보내지 않고 그 실패를 그대로 올려 보낸다(그 시각·요소는 상위에서 건너뛰고 직전 값 유지).
+    // 수집 주기가 예산(KmaRetryBudget, Reactor Context)을 붙였으면 간격을 기다린 뒤 다시 보내기 바로 직전에 예산을 한 건 쓴다
+    // (기다리는 동안 같은 시각의 다른 요소가 실패해 취소되면 예산을 쓰지 않는다). 예산이 다 떨어졌으면 다시 보내지 않고
+    // 그 실패를 그대로 올려 보낸다(그 시각·요소는 상위에서 건너뛰고 직전 값 유지). 횟수를 다 쓴 경우도 마지막 실패를 그대로 올린다.
     private fun Mono<String>.retryGatewayBusy(label: String): Mono<String> = Mono.deferContextual { ctx ->
         val budget: KmaRetryBudget? = if (ctx.hasKey(KmaRetryBudget.CONTEXT_KEY)) ctx.get(KmaRetryBudget.CONTEXT_KEY) else null
         budget?.onFirstCall()
-        var sent = 0L   // 이 요청을 다시 보낸 횟수(한 구독 안에서 재시도 신호는 차례로 온다)
-        retryWhen(
-            Retry.fixedDelay(GATEWAY_RETRIES, loadGovernor.retryDelay(transientRetryDelay, busyRetryDelay))
-                // 횟수를 다 쓴 경우는 예산을 쓰지 않고 기존처럼 소진으로 끝낸다
-                .filter { e -> KmaFailures.isGatewayBusy(e) && (sent >= GATEWAY_RETRIES || budget == null || budget.tryRetry()) }
-                .doBeforeRetry {
-                    sent++
-                    logger.info("$label 기상청 응답 지연으로 다시 요청합니다(${it.totalRetries() + 1}/$GATEWAY_RETRIES): ${KmaFailures.describe(it.failure())}")
+        val delay = loadGovernor.retryDelay(transientRetryDelay, busyRetryDelay)
+        retryWhen(Retry.from { signals ->
+            signals.concatMap { signal ->
+                // 신호 객체는 재사용될 수 있으므로 값을 먼저 꺼내 둔다
+                val failure = signal.failure()
+                val attempt = signal.totalRetries() + 1
+                if (!KmaFailures.isGatewayBusy(failure) || attempt > GATEWAY_RETRIES) {
+                    Mono.error<Long>(failure)
+                } else {
+                    Mono.delay(delay).flatMap {
+                        if (budget != null && !budget.tryRetry()) {
+                            Mono.error<Long>(failure)
+                        } else {
+                            logger.info("$label 기상청 응답 지연으로 다시 요청합니다($attempt/$GATEWAY_RETRIES): ${KmaFailures.describe(failure)}")
+                            Mono.just(attempt)
+                        }
+                    }
                 }
-                .onRetryExhaustedThrow { _, signal -> signal.failure() }
-        )
+            }
+        })
     }
 
     // 시도 하나마다 기상청 응답 결과를 기록한다(다시 보낸 요청도 각각 센다)

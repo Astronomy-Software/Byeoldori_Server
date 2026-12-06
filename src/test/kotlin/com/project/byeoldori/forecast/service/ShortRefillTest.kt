@@ -258,6 +258,34 @@ class ShortRefillTest {
         assertThat(s.refillBusySkips()).isEqualTo(0)
     }
 
+    @Test
+    fun `보충 조건은 구독할 때 보고, 혼잡 모드면 실패 비율이 50퍼센트 넘어도 혼잡 모드로 건너뛴 것으로 남긴다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(ShortGridForecastService::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        val e504 = WebClientResponseException.create(504, "Gateway Timeout", org.springframework.http.HttpHeaders.EMPTY, ByteArray(0), StandardCharsets.UTF_8)
+        val governor = KmaLoadGovernor(MutableClock(Instant.parse("2026-12-04T23:20:00Z")))
+        val s = service(governor)
+        s.updateAllShortTMEFData("2026120505", wanted).block()
+        failing += "2026120508/2026120512"
+        s.updateAllShortTMEFData("2026120508", wanted).block()
+        failing.clear()
+        calls.clear()
+
+        val refill = s.refillMissing("2026120508", at0820)      // 만든 때는 혼잡이 아니다
+        repeat(20) { governor.onFailure(e504) }                 // 구독 전에 혼잡 모드 진입(실패 비율 100%)
+        logger.addAppender(appender)
+        try {
+            assertThat(refill.block()).isEqualTo(0)
+        } finally {
+            logger.detachAppender(appender)
+        }
+        assertThat(calls).isEmpty()
+        assertThat(s.refillBusySkips()).isEqualTo(1)
+        assertThat(appender.list.map { it.formattedMessage }.filter { it.startsWith("[단기 보충]") }).containsExactly(
+            "[단기 보충] 기상청 혼잡 모드라 건너뜀(못 받은 시각 1개, tmfc=2026120508 보충을 혼잡으로 건너뛴 1번째)",
+        )
+    }
+
     private class MutableClock(var now: Instant) : Clock() {
         override fun getZone(): ZoneId = ZoneId.of("UTC")
         override fun withZone(zone: ZoneId?) = this

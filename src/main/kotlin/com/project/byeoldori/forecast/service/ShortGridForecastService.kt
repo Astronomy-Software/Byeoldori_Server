@@ -276,8 +276,9 @@ class ShortGridForecastService(
      * 직전 정규 주기에 못 받은 시각만 같은 발표(tmfc)로 한 번 더 받는다(주기 사이에 스케줄러가 정해진 횟수만 부른다).
      * - 직전 주기의 발표가 [expectedTmfc] 와 다르면(새 발표를 아직 못 받았거나 이미 지난 발표) 하지 않는다.
      * - 정규 주기가 도는 중이거나 다른 보충이 도는 중이면 하지 않는다.
-     * - 최근 기상청 실패 비율이 [skipRatio] 이상이거나 기상청 혼잡 모드(KmaLoadGovernor)면 하지 않는다(부담을 늘리지 않게).
+     * - 기상청 혼잡 모드(KmaLoadGovernor)거나 최근 기상청 실패 비율이 [skipRatio] 이상이면 하지 않는다(부담을 늘리지 않게).
      *   혼잡으로 건너뛴 횟수는 직전 주기 기록(lastCycle)에 남긴다. 동시 수·재요청 간격·재요청 예산은 정규 주기와 같은 규칙.
+     * - 위 조건은 모두 구독할 때 본다.
      * - 받은 시각에는 그 발표시각을 붙이고, 그 사이 정규 주기가 새 발표를 반영했으면 결과를 버린다.
      * 반환: 이번에 채운 시각 수.
      */
@@ -285,36 +286,38 @@ class ShortGridForecastService(
         expectedTmfc: String,
         now: LocalDateTime = LocalDateTime.now(),
         skipRatio: Double = REFILL_SKIP_RATIO,
-    ): Mono<Int> {
+    ): Mono<Int> = Mono.defer {
+        // 조건은 구독하는 순간의 상태로 본다(Mono 를 만든 뒤 구독 전에 혼잡 모드에 들어가거나 다른 보충이 시작될 수 있다)
         // 정규 수집이 길어져(기상청이 느린 날 1시간 넘게) 아직 도는 중이면 건너뛴다. 이 경우 직전 발표가 기대와 달라 조용히 끝나므로 먼저 본다
         if (cycleRunning.get()) {
             logger.info("[단기 보충] 정규 수집이 도는 중이라 건너뜀")
-            return Mono.just(0)
+            return@defer Mono.just(0)
         }
-        val cycle = lastCycle ?: return Mono.just(0)
-        if (cycle.tmfc != expectedTmfc) return Mono.just(0)
+        val cycle = lastCycle ?: return@defer Mono.just(0)
+        if (cycle.tmfc != expectedTmfc) return@defer Mono.just(0)
         // 이미 지난 시각은 응답에서 빠지므로 받지 않는다(지금 정시는 받는다)
         val thisHour = now.format(HOUR_KEY)
         val targets = cycle.missing.filter { it >= thisHour }
-        if (targets.isEmpty()) return Mono.just(0)
-        val ratio = loadGovernor.recentBadRatio()
-        if (ratio != null && ratio >= skipRatio) {
-            logger.info("[단기 보충] 최근 기상청 실패 비율 {}% 라 건너뜀(못 받은 시각 {}개)", (ratio * 100).toInt(), targets.size)
-            return Mono.just(0)
-        }
-        // 혼잡 모드 중(들어간 뒤 실패 비율이 15% 아래로 내려가기 전)에도 건너뛴다. 실패가 잦을 때 같은 시각을 또 요청하면
+        if (targets.isEmpty()) return@defer Mono.just(0)
+        // 혼잡 모드 중(들어간 뒤 실패 비율이 15% 아래로 내려가기 전)에는 건너뛴다. 실패가 잦을 때 같은 시각을 또 요청하면
         // 타임아웃만 늘고 채우는 시각은 적었다(2026-12-05~06 보충 회수율 14~22%, 보충 자체도 ReadTimeout).
+        // 실패 비율 기준보다 먼저 봐서, 혼잡 모드 중에 건너뛴 보충은 모두 이 로그로 남긴다(ops-summary 의 혼잡 모드 수)
         if (loadGovernor.isBusy) {
             val skips = synchronized(mergeLock) {
                 lastCycle?.takeIf { it.tmfc == cycle.tmfc }?.let { lastCycle = it.copy(busySkips = it.busySkips + 1) }
                 lastCycle?.busySkips ?: 0
             }
             logger.info("[단기 보충] 기상청 혼잡 모드라 건너뜀(못 받은 시각 {}개, tmfc={} 보충을 혼잡으로 건너뛴 {}번째)", targets.size, cycle.tmfc, skips)
-            return Mono.just(0)
+            return@defer Mono.just(0)
         }
-        if (!refillRunning.compareAndSet(false, true)) return Mono.just(0)
+        val ratio = loadGovernor.recentBadRatio()
+        if (ratio != null && ratio >= skipRatio) {
+            logger.info("[단기 보충] 최근 기상청 실패 비율 {}% 라 건너뜀(못 받은 시각 {}개)", (ratio * 100).toInt(), targets.size)
+            return@defer Mono.just(0)
+        }
+        if (!refillRunning.compareAndSet(false, true)) return@defer Mono.just(0)
         logger.info("[단기 보충] 시작: tmfc={}, 못 받은 시각 {}개, 기상청 요청 {}건", cycle.tmfc, targets.size, targets.size * ELEMENTS_PER_TMEF)
-        return retryBudgets.withBudget("단기 보충", targets.size * ELEMENTS_PER_TMEF) { fetchShortGrids(cycle.tmfc, targets, "단기 보충") }
+        retryBudgets.withBudget("단기 보충", targets.size * ELEMENTS_PER_TMEF) { fetchShortGrids(cycle.tmfc, targets, "단기 보충") }
             .map { got -> mergeRefill(cycle.tmfc, got) }
             .onErrorResume { e ->
                 logger.warn("[단기 보충] 실패: {}", KmaFailures.describe(e))

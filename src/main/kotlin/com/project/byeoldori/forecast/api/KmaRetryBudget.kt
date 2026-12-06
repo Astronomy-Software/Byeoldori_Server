@@ -10,8 +10,8 @@ import reactor.core.publisher.Mono
  * 다시 보내는 요청의 총량 한도. 2026-12-05~06 기상청 지연이 심해지자 다시 보낸 요청이 하루 10.6k 로 첫 요청(13~14k)에
  * 맞먹어 실제 요청이 1.8배가 됐고, 이것이 기상청 부하를 더 키우는 것으로 의심됐다(ops/review/kma-trend-20261207.md).
  *
- * 한도 = max([minRetries], 첫 요청 수 × [ratio]), 기상청 혼잡 모드면 [busyRatio]. 첫 요청 수는 지금까지 보낸 수와
- * 주기 시작 때 알려 준 예정 수([planned]) 중 큰 쪽이다(주기 초반에 한도가 너무 작아지지 않게).
+ * 한도 = max([minRetries], 지금까지 실제로 보낸 첫 요청 수 × [ratio]), 기상청 혼잡 모드면 [busyRatio]. 넘지 않는 상한이다
+ * (회로 차단 등으로 주기가 일찍 끝나 첫 요청이 예정보다 적으면 한도도 그만큼 작다). [planned] 는 로그에만 적는다.
  * 한도를 넘으면 다시 보내지 않고 그 요청을 실패로 둔다 → 그 시각·요소는 기존처럼 건너뛰고 직전 값을 유지한다.
  * 실패가 드문 주기는 한도에 닿지 않으므로 동작이 그대로다.
  */
@@ -27,8 +27,7 @@ class KmaRetryBudget(
     private var firstCalls = 0
     private var retries = 0
     private var denied = 0
-    private var deniedLimit = 0
-    private var deniedBusy = false
+    private var basis: String? = null   // 처음 거절했을 때의 한도 계산 근거
     private var reported = false
 
     /** 요청 하나를 처음 보낼 때(다시 보내는 것은 세지 않는다). */
@@ -37,7 +36,7 @@ class KmaRetryBudget(
         firstCalls++
     }
 
-    /** 응답 지연으로 실패한 요청을 다시 보내도 되는지. 되면 한 건을 쓴다. */
+    /** 응답 지연으로 실패한 요청을 지금 다시 보내도 되는지. 되면 한 건을 쓴다(다시 보내기 바로 직전에 부른다). */
     fun tryRetry(): Boolean {
         val busy = isBusy()
         synchronized(this) {
@@ -47,8 +46,10 @@ class KmaRetryBudget(
                 return true
             }
             denied++
-            deniedLimit = limit
-            deniedBusy = busy
+            if (basis == null) {
+                val pct = ((if (busy) busyRatio else ratio) * 100).toInt()
+                basis = "한도 ${limit}건 = max(최소 ${minRetries}건, 그때까지 첫 요청 ${firstCalls}건 x $pct%${if (busy) ", 혼잡 모드" else ""})"
+            }
             return false
         }
     }
@@ -56,17 +57,18 @@ class KmaRetryBudget(
     @Synchronized
     fun limit(busy: Boolean): Int =
         // 0.29 x 100 = 28.999… 처럼 소수 오차로 한 건 모자라지 않게 아주 작은 값을 더해 내린다
-        maxOf(minRetries, (maxOf(firstCalls, planned) * (if (busy) busyRatio else ratio) + 1e-9).toInt())
+        maxOf(minRetries, (firstCalls * (if (busy) busyRatio else ratio) + 1e-9).toInt())
 
     /** 주기가 끝날 때 부른다. 한도 때문에 다시 보내지 않은 요청이 있었으면 그 주기에 한 줄만 남긴다. */
     fun finish() {
-        val counts = synchronized(this) {
+        val line = synchronized(this) {
             if (denied == 0 || reported) return
             reported = true
-            arrayOf(firstCalls, retries, deniedLimit, ((if (deniedBusy) busyRatio else ratio) * 100).toInt(), denied)
+            val plannedNote = if (planned > 0) "(예정 ${planned}건)" else ""
+            "[$tag] 재시도 예산 소진: $basis 에서 거절 — 주기 합계 첫 요청 ${firstCalls}건$plannedNote, 다시 보냄 ${retries}건, " +
+                "다시 보내지 않고 실패 처리 ${denied}건(그 시각·요소는 직전 값 유지)"
         }
-        log.info("[{}] 재시도 예산 소진: 첫 요청 {}건, 다시 보냄 {}건(한도 {}건 = 첫 요청의 {}%{}), 다시 보내지 않고 실패 처리 {}건 — 그 시각·요소는 직전 값 유지",
-            tag, counts[0], counts[1], counts[2], counts[3], if (deniedBusy) ", 혼잡 모드" else "", counts[4])
+        log.info(line)
     }
 
     companion object {
@@ -87,7 +89,7 @@ class KmaRetryBudgets(
 
     /**
      * [cycle] 안의 기상청 요청(WeatherData) 전체가 예산 하나를 나눠 쓰게 한다. 구독할 때마다 새 예산이다.
-     * [planned] 는 이 주기에 처음 보낼 예정인 요청 수(모르면 0 — 보낸 만큼만 센다).
+     * [planned] 는 이 주기에 처음 보낼 예정인 요청 수(로그에만 적는다, 모르면 0).
      */
     fun <T : Any> withBudget(tag: String, planned: Int, cycle: () -> Mono<T>): Mono<T> = Mono.defer {
         val budget = newBudget(tag, planned)
