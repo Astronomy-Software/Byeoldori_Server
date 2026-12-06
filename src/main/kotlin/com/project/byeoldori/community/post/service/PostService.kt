@@ -276,7 +276,7 @@ class PostService(
 
         return PostResponse(
             id = p.id!!, type = p.type, title = p.title, content = p.content, authorId = p.author.id,
-            authorNickname = p.author.nickname, authorProfileImageUrl = p.author.profileImageUrl, images = images,
+            authorNickname = p.author.nickname, authorProfileImageUrl = if (user != null) p.author.profileImageUrl else null, images = images,
             review = review, education = education, viewCount = p.viewCount, likeCount = p.likeCount,
             commentCount = p.commentCount, createdAt = p.createdAt, updatedAt = p.updatedAt, liked = liked
         )
@@ -467,14 +467,15 @@ class PostService(
         observationSiteId: Long? = null,
         liked: Boolean = false,
         score: Double? = 0.0,
-        thumbnailUrl: String? = null
+        thumbnailUrl: String? = null,
+        exposeProfileImage: Boolean = true
     ): PostSummaryResponse {
         // 웹 본문은 Lexical JSON 이라 텍스트 노드만 모아 평문 요약을 만든다(실패하면 원문 앞부분)
         val summary = if (this.type == PostType.FREE) LexicalPlainText.summarize(this.content, 30) else null
 
         return PostSummaryResponse(
             id = this.id!!, type = this.type, title = this.title, authorId = this.author.id, authorNickname = this.author.nickname,
-            authorProfileImageUrl = this.author.profileImageUrl,
+            authorProfileImageUrl = if (exposeProfileImage) this.author.profileImageUrl else null,
             observationSiteId = observationSiteId, contentSummary = summary, viewCount = this.viewCount, likeCount = this.likeCount,
             commentCount = this.commentCount, createdAt = this.createdAt, liked = liked, score = score, thumbnailUrl = thumbnailUrl
         )
@@ -547,7 +548,8 @@ class PostService(
                 observationSiteId = observationSiteIdMap[post.id],
                 liked = likedPostIds.contains(post.id),
                 score = scoresMap[post.id] ?: 0.0,
-                thumbnailUrl = thumbnailsMap[post.id!!]
+                thumbnailUrl = thumbnailsMap[post.id!!],
+                exposeProfileImage = user != null
             )
         }
     }
