@@ -55,7 +55,7 @@ class ListPagingBoundsTest {
     @Test
     fun `게시글 목록 - 0 size 는 보정, 큰 size 는 50 으로 제한`() {
         val captured = Captured()
-        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java))
+        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java), mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java))
 
         controller.list(PostType.FREE, 0, 0, PostSortBy.LATEST, null, PostSearchBy.TITLE, user)
         assertThat(captured.pageable!!.pageNumber).isEqualTo(0)
@@ -92,7 +92,7 @@ class ListPagingBoundsTest {
     @Test
     fun `게시글 목록 - page 는 0~1000 만 받고 밖이면 400`() {
         val captured = Captured()
-        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java))
+        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java), mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java))
 
         controller.list(PostType.FREE, PublicListLimits.MAX_PAGE, 20, PostSortBy.LATEST, null, PostSearchBy.TITLE, null)
         assertThat(captured.pageable!!.pageNumber).isEqualTo(1000)
@@ -136,6 +136,7 @@ class ListPagingBoundsTest {
             mock(com.project.byeoldori.star.service.ContentTargetService::class.java),
             mock(com.project.byeoldori.education.program.repository.EducationProgramRepository::class.java),
             mock(com.project.byeoldori.community.common.service.UploadedFileService::class.java),
+            mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java),
         )
         postService.listReviewsBySite(1, 1000, 20, null)
         assertThat(captured.pageable!!.pageNumber).isEqualTo(1000)

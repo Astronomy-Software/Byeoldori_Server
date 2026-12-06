@@ -68,6 +68,7 @@ class UploadedFileOwnershipTest @Autowired constructor(
         postService = PostService(
             postRepo, reviewRepo, eduRepo, imgRepo, freePostRepo, siteRepo, likeRepo, ratingRepo, storage,
             ContentTargetService(targetRepo), mock(EducationProgramRepository::class.java), uploadedFiles,
+            mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java),
         )
     }
 

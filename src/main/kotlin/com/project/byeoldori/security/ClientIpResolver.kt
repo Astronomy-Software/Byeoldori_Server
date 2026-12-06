@@ -39,9 +39,10 @@ class ClientIpResolver(
         return lastForwardedFor(raw) ?: raw.remoteAddr
     }
 
-    private fun isFromWebProxy(request: HttpServletRequest): Boolean {
+    /** 웹 프록시(Cloudflare Worker)가 공유 비밀을 맞게 보낸 요청인지. 비밀이 설정되지 않았으면 항상 false. */
+    fun isFromWebProxy(request: HttpServletRequest): Boolean {
         val expected = secret ?: return false
-        val provided = request.getHeader(PROXY_SECRET_HEADER) ?: return false
+        val provided = originalRequest(request).getHeader(PROXY_SECRET_HEADER) ?: return false
         // 상수 시간 비교
         return MessageDigest.isEqual(expected, provided.trim().toByteArray(StandardCharsets.UTF_8))
     }

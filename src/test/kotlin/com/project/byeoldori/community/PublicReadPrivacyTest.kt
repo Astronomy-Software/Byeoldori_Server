@@ -51,6 +51,7 @@ class PublicReadPrivacyTest {
         mock(ObservationSiteRepository::class.java), likeRepo, mock(EducationRatingRepository::class.java),
         mock(StorageService::class.java), mock(ContentTargetService::class.java),
         mock(EducationProgramRepository::class.java), mock(UploadedFileService::class.java),
+        mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java),
     )
     private val commentService = CommentService(
         postRepo, commentRepo, mock(CommentLikeRepository::class.java), mock(NotificationService::class.java), eduRepo

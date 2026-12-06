@@ -82,6 +82,7 @@ class PublicReadAccessTest {
     @MockitoBean lateinit var siteService: ObservationSiteService
     @MockitoBean lateinit var savedSiteService: UserSavedSiteService
     @MockitoBean lateinit var userLookup: CachedUserLookupService
+    @MockitoBean lateinit var viewCounter: com.project.byeoldori.community.post.service.PostViewCounter
 
     @Autowired lateinit var context: WebApplicationContext
     @Autowired lateinit var objectMapper: ObjectMapper
@@ -103,7 +104,7 @@ class PublicReadAccessTest {
         val emptyPosts = PageResponse<PostSummaryResponse>(emptyList(), 0, 20, 0, 0)
         `when`(postService.list(anyK(), anyK(), anyK(), anyK(), anyK())).thenReturn(emptyPosts)
         `when`(postService.listReviewsBySite(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK())).thenReturn(emptyPosts)
-        `when`(postService.detail(ArgumentMatchers.anyLong(), anyK())).thenReturn(samplePost())
+        `when`(postService.detail(ArgumentMatchers.anyLong(), anyK(), anyK())).thenReturn(samplePost())
         `when`(commentService.list(ArgumentMatchers.anyLong(), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), anyK()))
             .thenReturn(PageResponse<CommentResponse>(emptyList(), 0, 15, 0, 0))
         `when`(siteService.getAllSites(anyK())).thenReturn(org.springframework.data.domain.PageImpl(emptyList<ObservationSiteResponseDto>()))
@@ -142,7 +143,7 @@ class PublicReadAccessTest {
     fun `만료된 토큰으로 공개 GET 은 200 이고 서비스에 user=null 이 넘어간다`() {
         val expired = JwtUtil(SECRET, accessExpMs = -10_000, refreshExpMs = 1_209_600_000).generateAccessToken("alice@test.com")
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, expired)).describedAs(it).isEqualTo(200) }
-        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull())
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.isNull(), anyK())
         verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.isNull())
 
         // 공개 주소가 아닌 곳에서는 만료 토큰이 그대로 401
@@ -185,7 +186,7 @@ class PublicReadAccessTest {
     fun `유효한 토큰으로 공개 GET 은 서비스에 그 사용자가 넘어간다`() {
         val token = jwt.generateAccessToken("alice@test.com")
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, token)).describedAs(it).isEqualTo(200) }
-        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice))
+        verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice), anyK())
         verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.eq(alice))
     }
 

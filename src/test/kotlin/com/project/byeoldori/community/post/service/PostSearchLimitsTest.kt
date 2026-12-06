@@ -42,7 +42,7 @@ class PostSearchLimitsTest {
         mock(ObservationSiteRepository::class.java), mock(LikeRepository::class.java),
         mock(EducationRatingRepository::class.java), mock(StorageService::class.java),
         mock(ContentTargetService::class.java), mock(EducationProgramRepository::class.java),
-        mock(UploadedFileService::class.java),
+        mock(UploadedFileService::class.java), mock(PostViewCounter::class.java),
     )
 
     private val page = PageRequest.of(0, 20)

@@ -9,10 +9,12 @@ import com.project.byeoldori.community.like.service.LikeService
 import com.project.byeoldori.community.common.domain.PostType
 import com.project.byeoldori.community.post.dto.*
 import com.project.byeoldori.community.post.service.PostService
+import com.project.byeoldori.community.post.service.PostViewCounter
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.user.entity.User
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.tags.Tag
+import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -25,6 +27,7 @@ import org.springframework.web.bind.annotation.*
 class PostController(
     private val service: PostService,
     private val likeService: LikeService,
+    private val viewCounter: PostViewCounter,
 ) {
     @PostMapping("/{type}/posts")
     @Operation(summary = "게시글 생성")
@@ -58,8 +61,9 @@ class PostController(
     @Operation(summary = "상세 조회")
     fun detail(
         @PathVariable postId: Long,
-        @RequestAttribute("currentUser", required = false) user: User?
-    ): PostResponse = service.detail(postId, user)
+        @RequestAttribute("currentUser", required = false) user: User?,
+        request: HttpServletRequest,
+    ): PostResponse = service.detail(postId, user, viewCounter.viewerOf(request, user))
 
     @PatchMapping("/posts/{postId}")
     @Operation(summary = "수정")

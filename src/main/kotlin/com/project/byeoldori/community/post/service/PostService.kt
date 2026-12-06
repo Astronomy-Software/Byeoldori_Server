@@ -37,6 +37,7 @@ class PostService(
     private val contentTargetService: ContentTargetService,
     private val educationProgramRepository: EducationProgramRepository,
     private val uploadedFiles: UploadedFileService,
+    private val viewCounter: PostViewCounter,
 ) {
 
     /**
@@ -228,8 +229,11 @@ class PostService(
         return mapToSummaryResponse(posts, user)
     }
 
+    /**
+     * 글 상세. viewer 는 PostViewCounter.viewerOf 가 정한 조회자 키이며, null 이면(봇·SSR·HEAD) 조회수에 넣지 않는다.
+     */
     @Transactional
-    fun detail(postId: Long, user: User? = null): PostResponse {
+    fun detail(postId: Long, user: User? = null, viewer: String? = null): PostResponse {
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(조회수도 올리지 않음)
         eduRepo.findById(postId).orElse(null)?.let { ep ->
             if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
@@ -238,8 +242,9 @@ class PostService(
         }
         val found = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
         // 작성자 본인 조회는 조회수에 넣지 않는다 — 웹 수정 화면이 폼을 채우려고 이 API 를 부르고
-        // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다
-        if (found.author.id != user?.id) {
+        // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
+        // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
+        if (viewer != null && found.author.id != user?.id && viewCounter.firstView(postId, viewer)) {
             val updated = postRepo.increaseViewCount(postId)
             if (updated == 0) throw NotFoundException(ErrorCode.POST_NOT_FOUND)
         }
