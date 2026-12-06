@@ -1,9 +1,9 @@
 plugins {
-	kotlin("jvm") version "1.9.25"
-	kotlin("plugin.spring") version "1.9.25"
+	kotlin("jvm") version "2.2.21"
+	kotlin("plugin.spring") version "2.2.21"
 	id("org.springframework.boot") version "3.4.3"
 	id("io.spring.dependency-management") version "1.1.7"
-	kotlin("plugin.jpa") version "1.9.25"
+	kotlin("plugin.jpa") version "2.2.21"
 }
 
 springBoot {
@@ -16,6 +16,8 @@ version = "0.0.1-SNAPSHOT"
 // Spring Boot 3.4.3 이 고정한 Testcontainers 1.20.5 는 Docker Engine 29(최소 API 1.44)에 접속하지 못한다.
 // GitHub 러너가 Docker 29 로 오른 뒤 CI 의 contextLoads 가 DockerClientProviderStrategy 오류로 깨져 1.21.4 로 올린다.
 extra["testcontainers.version"] = "1.21.4"
+// Spring Boot 3.4 의존성 관리는 Kotlin 1.9.25 를 고르므로, 플러그인과 같은 버전으로 맞춘다(Boot 4 는 Kotlin 2.2 이상이 필요하다)
+extra["kotlin.version"] = "2.2.21"
 
 // Spring Boot 3.4.3 이 관리하는 Tomcat(10.1.36) 대신 같은 10.1 계열의 최신 패치 버전을 쓴다.
 // Spring Boot 를 올려 이 버전보다 새 Tomcat 이 관리되면 이 줄을 지운다.
@@ -26,7 +28,8 @@ java {
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
-	kotlinOptions.jvmTarget = "21"
+	// Kotlin 2.2 에서 kotlinOptions DSL 은 오류가 된다 → compilerOptions 로 같은 값을 준다
+	compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
 }
 
 
