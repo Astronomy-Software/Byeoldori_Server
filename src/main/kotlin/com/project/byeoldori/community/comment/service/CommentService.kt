@@ -143,10 +143,19 @@ class CommentService(
         if (comment.post.id != postId) throw InvalidInputException(ErrorCode.INVALID_COMMENT_FOR_POST.message)
     }
 
+    // 삭제된 댓글은 누가 썼는지 드러내지 않는다(작성자 id·닉네임·프로필 사진).
+    // authorId 는 앱(Moshi)이 null 을 받지 않는 Long 으로 읽으므로 null 대신 0 을 준다(실제 사용자 id 는 1부터).
     private fun Comment.toResponse(isLiked: Boolean, exposeProfileImage: Boolean = true) = CommentResponse(
-        id = this.id!!, authorId = this.author.id, authorNickname = this.author.nickname,
-        authorProfileImageUrl = if (exposeProfileImage) this.author.profileImageUrl else null, content = if (this.deleted) "삭제된 댓글입니다." else this.content,
+        id = this.id!!,
+        authorId = if (this.deleted) DELETED_AUTHOR_ID else this.author.id,
+        authorNickname = if (this.deleted) null else this.author.nickname,
+        authorProfileImageUrl = if (exposeProfileImage && !this.deleted) this.author.profileImageUrl else null,
+        content = if (this.deleted) "삭제된 댓글입니다." else this.content,
         createdAt = this.createdAt, parentId = this.parent?.id, depth = this.depth, deleted = this.deleted,
         likeCount = this.likeCount, liked = isLiked
     )
+
+    companion object {
+        const val DELETED_AUTHOR_ID = 0L
+    }
 }

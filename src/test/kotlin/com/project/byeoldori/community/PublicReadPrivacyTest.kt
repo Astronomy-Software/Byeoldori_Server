@@ -91,6 +91,25 @@ class PublicReadPrivacyTest {
         assertThat(commentService.list(10, 0, 20, other).content.single().authorProfileImageUrl).isEqualTo(photo)
     }
 
+    @Test
+    fun `삭제된 댓글은 로그인 여부와 상관없이 작성자 id·닉네임·프로필 사진을 내보내지 않는다`() {
+        val gone = Comment(id = 101, post = free(), author = author, content = "삭제된 댓글입니다.").apply { deleted = true }
+        val alive = Comment(id = 102, post = free(), author = author, content = "남은 댓글")
+        `when`(eduRepo.findById(10L)).thenReturn(Optional.empty())
+        `when`(commentRepo.findByPostId(anyLong(), anyPageable())).thenReturn(PageImpl(listOf(gone, alive)))
+
+        for (viewer in listOf(null, other, author)) {
+            val (d, a) = commentService.list(10, 0, 20, viewer).content
+            assertThat(d.deleted).isTrue()
+            assertThat(d.authorId).isEqualTo(CommentService.DELETED_AUTHOR_ID)
+            assertThat(d.authorNickname).isNull()
+            assertThat(d.authorProfileImageUrl).isNull()
+            assertThat(d.content).isEqualTo("삭제된 댓글입니다.")
+            assertThat(a.authorId).isEqualTo(1L)
+            assertThat(a.authorNickname).isEqualTo("작성자")
+        }
+    }
+
     private fun education(status: EducationStatus): CommunityPost {
         val post = CommunityPost(id = 20, author = author, type = PostType.EDUCATION, title = "교육", content = "본문")
         `when`(eduRepo.findById(20L)).thenReturn(Optional.of(EducationPost(id = 20, post = post, status = status)))
