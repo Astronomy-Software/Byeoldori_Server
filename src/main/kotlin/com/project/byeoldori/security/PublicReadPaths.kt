@@ -25,4 +25,11 @@ object PublicReadPaths {
         val path = request.requestURI.removePrefix(request.contextPath ?: "")
         return PATTERNS.any { matcher.match(it, path) }
     }
+
+    /**
+     * 이미 디코딩·정규화한 경로로 판단한다(레이트리밋 필터용: 퍼센트 인코딩으로 바꾼 경로도 같은 주소로 본다).
+     * 필터는 경로를 소문자로 맞추므로 PATTERNS 의 고정 부분은 소문자로만 쓴다.
+     */
+    fun matchesPath(method: String, path: String): Boolean =
+        method == "GET" && PATTERNS.any { matcher.match(it, path) }
 }

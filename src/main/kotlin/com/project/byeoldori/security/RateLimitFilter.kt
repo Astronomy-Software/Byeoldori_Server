@@ -57,7 +57,7 @@ class RateLimitFilter(
         // /auth/%6Cogin 처럼 글자 하나만 인코딩해도 같은 /auth/login 핸들러로 가면서 한도 검사를 건너뛴다.
         val path = normalizedPath(request)
         val rule = rules[path] ?: run {
-            filterChain.doFilter(request, response)
+            limitPublicRead(request, response, filterChain, path)
             return
         }
 
@@ -81,10 +81,7 @@ class RateLimitFilter(
         // TTL 이 없으면(-1) 매번 다시 걸어, 예전에 남은 TTL 없는 키도 스스로 복구된다.
         // Redis 가 응답하지 않으면(재시작·일시 단절) 예외가 필터 밖으로 나가 로그인·가입·재발급이 전부 500 이 됐다.
         // 그동안은 한도 검사 없이 통과시키고(fail-open) 경고를 남긴다. 계정 보호는 비밀번호 검증과 토큰 서명에 맡긴다.
-        val count = try {
-            redisTemplate.execute(INCR_WITH_TTL, listOf(key), rule.window.seconds.toString()) ?: 1L
-        } catch (e: Exception) {
-            log.warn("Rate limit 확인 실패, 한도 검사 없이 통과 - URI: {} ({})", path, e.javaClass.simpleName)
+        val count = increment(key, rule, path) ?: run {
             filterChain.doFilter(req, response)
             return
         }
@@ -96,6 +93,61 @@ class RateLimitFilter(
         }
 
         filterChain.doFilter(req, response)
+    }
+
+    /**
+     * 로그인 없이 부를 수 있는 공개 조회(PublicReadPaths)의 IP별 한도. 규칙이 없는 그 밖의 경로는 그대로 통과한다.
+     * - 일반 조회 120회/분, keyword 가 있는 검색 20회/분(FULLTEXT·count 쿼리라 더 비싸다).
+     * - Cloudflare 대역(웹 Worker 의 서버 렌더링)은 IP 하나에 여러 방문자가 몰리므로 따로 600회/분.
+     *   브라우저가 웹 /api 프록시로 부른 요청은 프록시 비밀이 맞으면 ClientIpResolver 가 실제 사용자 IP 를 주므로 일반 한도로 센다.
+     * - 로그인 요청(서명·만료가 맞는 access 토큰)은 이 한도에서 뺀다.
+     */
+    private fun limitPublicRead(request: HttpServletRequest, response: HttpServletResponse, filterChain: FilterChain, path: String) {
+        if (!PublicReadPaths.matchesPath(request.method, path) || hasValidAccessToken(request)) {
+            filterChain.doFilter(request, response)
+            return
+        }
+        val ip = clientIpResolver.resolve(request)
+        val (bucket, rule) = when {
+            CloudflareIpRanges.contains(ip) -> "public-cf" to PUBLIC_READ_CLOUDFLARE
+            !request.getParameter("keyword").isNullOrBlank() -> "public-search" to PUBLIC_SEARCH
+            else -> "public" to PUBLIC_READ
+        }
+        val count = increment("rate:$bucket:$ip", rule, path) ?: run {
+            filterChain.doFilter(request, response)
+            return
+        }
+        if (count > rule.limit) {
+            // 몰아서 긁는 요청이면 매 요청 로그가 쌓이므로 창마다 처음 넘었을 때만 남긴다
+            if (count == rule.limit + 1) {
+                log.warn("Rate limit 초과 - IP: $ip, URI: $path ($bucket ${rule.limit}/${rule.window.seconds}s)")
+            }
+            sendTooManyRequests(response)
+            return
+        }
+        filterChain.doFilter(request, response)
+    }
+
+    // INCR 와 EXPIRE 를 한 번의 Lua 스크립트로 원자 실행한다(INCR_WITH_TTL).
+    // Redis 가 응답하지 않으면 null — 호출한 쪽은 한도 검사 없이 통과시킨다(fail-open).
+    private fun increment(key: String, rule: RateRule, path: String): Long? = try {
+        redisTemplate.execute(INCR_WITH_TTL, listOf(key), rule.window.seconds.toString()) ?: 1L
+    } catch (e: Exception) {
+        log.warn("Rate limit 확인 실패, 한도 검사 없이 통과 - URI: {} ({})", path, e.javaClass.simpleName)
+        null
+    }
+
+    // 로그인 요청인지. 서명·만료·종류(access)만 본다(사용자 조회는 JWT 필터가 한다). 만료·위조 토큰은 비로그인으로 센다.
+    private fun hasValidAccessToken(request: HttpServletRequest): Boolean {
+        val header = request.getHeader("Authorization") ?: return false
+        if (!header.startsWith("Bearer ")) return false
+        val token = header.substring(7).trim()
+        if (token.isEmpty()) return false
+        return try {
+            jwtUtil.validateToken(token) && jwtUtil.isTokenType(token, "access")
+        } catch (e: Exception) {
+            false
+        }
     }
 
     // 웹은 httpOnly 쿠키, 앱은 JSON 본문({"refreshToken": ...})으로 보낸다(AuthController.reissue 와 같은 순서).
@@ -142,6 +194,9 @@ class RateLimitFilter(
         private const val TOKEN_PATH = "/auth/token"
         private const val REFRESH_COOKIE = "refreshToken"
         private const val MAX_TOKEN_BODY = 16 * 1024L
+        internal val PUBLIC_READ = RateRule(120, Duration.ofMinutes(1))
+        internal val PUBLIC_SEARCH = RateRule(20, Duration.ofMinutes(1))
+        internal val PUBLIC_READ_CLOUDFLARE = RateRule(600, Duration.ofMinutes(1))
         internal val INCR_WITH_TTL: RedisScript<Long> = DefaultRedisScript(
             """
             local c = redis.call('INCR', KEYS[1])
