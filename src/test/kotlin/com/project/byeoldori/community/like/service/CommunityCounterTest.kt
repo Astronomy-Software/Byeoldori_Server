@@ -57,7 +57,7 @@ class CommunityCounterTest @Autowired constructor(
         `when`(t.opsForValue()).thenReturn(ops)
     }
     private val likeService = LikeService(likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService, redis)
-    private val commentService = CommentService(postRepo, commentRepo, commentLikeRepo, notificationService)
+    private val commentService = CommentService(postRepo, commentRepo, commentLikeRepo, notificationService, mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java))
 
     private fun user(n: Int) = em.persist(
         User(email = "c$n@test.com", passwordHash = "x", name = "c$n", phone = "010", nickname = "카운터$n")

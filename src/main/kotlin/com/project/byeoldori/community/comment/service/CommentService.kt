@@ -4,9 +4,11 @@ import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.comment.domain.Comment
 import com.project.byeoldori.community.comment.dto.CommentResponse
 import com.project.byeoldori.community.comment.repository.CommentRepository
+import com.project.byeoldori.community.common.domain.EducationStatus
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.community.like.repository.CommentLikeRepository
 import com.project.byeoldori.community.post.repository.CommunityPostRepository
+import com.project.byeoldori.community.post.repository.EducationPostRepository
 import com.project.byeoldori.notification.service.NotificationService
 import com.project.byeoldori.user.entity.User
 import com.project.byeoldori.user.utils.NicknameRules
@@ -20,7 +22,8 @@ class CommentService(
     private val postRepo: CommunityPostRepository,
     private val commentRepo: CommentRepository,
     private val commentLikeRepo: CommentLikeRepository,
-    private val notificationService: NotificationService
+    private val notificationService: NotificationService,
+    private val eduRepo: EducationPostRepository
 ) {
 
     @Transactional
@@ -62,6 +65,13 @@ class CommentService(
         val safePage = page.coerceAtLeast(0)
         val safeSize = size.coerceIn(1, 100)
 
+        // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(글 상세와 같은 규칙)
+        eduRepo.findById(postId).orElse(null)?.let { ep ->
+            if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
+                throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+            }
+        }
+
         val sort = Sort.by(Sort.Order.asc("createdAt"), Sort.Order.asc("id"))
         val pageable = PageRequest.of(safePage, safeSize, sort)
         val result = commentRepo.findByPostId(postId, pageable)
@@ -74,7 +84,7 @@ class CommentService(
         }
 
         return PageResponse(
-            content = result.content.map { it.toResponse(likedCommentIds.contains(it.id)) }, // <-- [수정]
+            content = result.content.map { it.toResponse(likedCommentIds.contains(it.id), exposeProfileImage = user != null) },
             page = safePage,
             size = safeSize,
             totalElements = result.totalElements,
@@ -132,9 +142,9 @@ class CommentService(
         if (comment.post.id != postId) throw InvalidInputException(ErrorCode.INVALID_COMMENT_FOR_POST.message)
     }
 
-    private fun Comment.toResponse(isLiked: Boolean) = CommentResponse(
+    private fun Comment.toResponse(isLiked: Boolean, exposeProfileImage: Boolean = true) = CommentResponse(
         id = this.id!!, authorId = this.author.id, authorNickname = this.author.nickname,
-        authorProfileImageUrl = this.author.profileImageUrl, content = if (this.deleted) "삭제된 댓글입니다." else this.content,
+        authorProfileImageUrl = if (exposeProfileImage) this.author.profileImageUrl else null, content = if (this.deleted) "삭제된 댓글입니다." else this.content,
         createdAt = this.createdAt, parentId = this.parent?.id, depth = this.depth, deleted = this.deleted,
         likeCount = this.likeCount, liked = isLiked
     )

@@ -1,0 +1,115 @@
+package com.project.byeoldori.community
+
+import com.project.byeoldori.common.exception.NotFoundException
+import com.project.byeoldori.community.comment.domain.Comment
+import com.project.byeoldori.community.comment.repository.CommentRepository
+import com.project.byeoldori.community.comment.service.CommentService
+import com.project.byeoldori.community.common.domain.EducationStatus
+import com.project.byeoldori.community.common.domain.PostType
+import com.project.byeoldori.community.common.service.StorageService
+import com.project.byeoldori.community.common.service.UploadedFileService
+import com.project.byeoldori.community.like.repository.CommentLikeRepository
+import com.project.byeoldori.community.like.repository.LikeRepository
+import com.project.byeoldori.community.post.domain.CommunityPost
+import com.project.byeoldori.community.post.domain.EducationPost
+import com.project.byeoldori.community.post.repository.*
+import com.project.byeoldori.community.post.service.PostService
+import com.project.byeoldori.education.program.repository.EducationProgramRepository
+import com.project.byeoldori.notification.service.NotificationService
+import com.project.byeoldori.observationsites.repository.ObservationSiteRepository
+import com.project.byeoldori.star.service.ContentTargetService
+import com.project.byeoldori.user.entity.User
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.anyLong
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
+import org.springframework.data.domain.Pageable
+import org.springframework.data.domain.PageImpl
+import java.util.Optional
+
+/** 비로그인 공개 조회: 프로필 사진 URL 비노출, 작성 중 교육글의 댓글 목록 비공개. */
+class PublicReadPrivacyTest {
+
+    private fun anyPageable(): Pageable { any(Pageable::class.java); return Pageable.unpaged() }
+    private fun <T> eqK(v: T): T { org.mockito.ArgumentMatchers.eq(v); return v }
+
+    private val photo = "https://example.com/p.png"
+    private val author = User(id = 1, email = "a@test.com", passwordHash = "x", name = "a", phone = "010", nickname = "작성자", profileImageUrl = photo)
+    private val other = User(id = 2, email = "b@test.com", passwordHash = "x", name = "b", phone = "011", nickname = "남")
+
+    private val postRepo = mock(CommunityPostRepository::class.java)
+    private val eduRepo = mock(EducationPostRepository::class.java)
+    private val commentRepo = mock(CommentRepository::class.java)
+    private val imgRepo = mock(PostImageRepository::class.java)
+    private val likeRepo = mock(LikeRepository::class.java)
+
+    private val postService = PostService(
+        postRepo, mock(ReviewPostRepository::class.java), eduRepo, imgRepo, mock(FreePostRepository::class.java),
+        mock(ObservationSiteRepository::class.java), likeRepo, mock(EducationRatingRepository::class.java),
+        mock(StorageService::class.java), mock(ContentTargetService::class.java),
+        mock(EducationProgramRepository::class.java), mock(UploadedFileService::class.java),
+    )
+    private val commentService = CommentService(
+        postRepo, commentRepo, mock(CommentLikeRepository::class.java), mock(NotificationService::class.java), eduRepo
+    )
+
+    private fun free(id: Long = 10) = CommunityPost(id = id, author = author, type = PostType.FREE, title = "글", content = "본문")
+
+    @Test
+    fun `글 상세 - 비로그인은 프로필 사진이 null, 로그인은 유지`() {
+        val p = free()
+        `when`(postRepo.findById(10L)).thenReturn(Optional.of(p))
+        `when`(postRepo.increaseViewCount(10L)).thenReturn(1)
+        `when`(eduRepo.findById(10L)).thenReturn(Optional.empty())
+
+        assertThat(postService.detail(10, null).authorProfileImageUrl).isNull()
+        assertThat(postService.detail(10, null).authorId).isEqualTo(1L)
+        assertThat(postService.detail(10, other).authorProfileImageUrl).isEqualTo(photo)
+    }
+
+    @Test
+    fun `글 목록 요약 - 비로그인은 프로필 사진이 null, 로그인은 유지`() {
+        val p = free()
+        `when`(postRepo.findAllByType(eqK(PostType.REVIEW), anyPageable())).thenReturn(PageImpl(listOf(p)))
+        `when`(imgRepo.findByPostIdInOrderByPostIdAscSortOrderAsc(listOf(10L))).thenReturn(emptyList())
+
+        assertThat(postService.getRecentReviews(null).single().authorProfileImageUrl).isNull()
+        assertThat(postService.getRecentReviews(other).single().authorProfileImageUrl).isEqualTo(photo)
+    }
+
+    @Test
+    fun `댓글 목록 - 비로그인은 프로필 사진이 null, 로그인은 유지`() {
+        val c = Comment(id = 100, post = free(), author = author, content = "댓글")
+        `when`(eduRepo.findById(10L)).thenReturn(Optional.empty())
+        `when`(commentRepo.findByPostId(anyLong(), anyPageable())).thenReturn(PageImpl(listOf(c)))
+
+        assertThat(commentService.list(10, 0, 20, null).content.single().authorProfileImageUrl).isNull()
+        assertThat(commentService.list(10, 0, 20, other).content.single().authorProfileImageUrl).isEqualTo(photo)
+    }
+
+    private fun education(status: EducationStatus): CommunityPost {
+        val post = CommunityPost(id = 20, author = author, type = PostType.EDUCATION, title = "교육", content = "본문")
+        `when`(eduRepo.findById(20L)).thenReturn(Optional.of(EducationPost(id = 20, post = post, status = status)))
+        `when`(commentRepo.findByPostId(anyLong(), anyPageable())).thenReturn(PageImpl(emptyList()))
+        return post
+    }
+
+    @Test
+    fun `작성 중 교육글의 댓글 - 비로그인과 타인은 404, 작성자는 200`() {
+        education(EducationStatus.DRAFT)
+
+        assertThatThrownBy { commentService.list(20, 0, 20, null) }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { commentService.list(20, 0, 20, other) }.isInstanceOf(NotFoundException::class.java)
+        assertThat(commentService.list(20, 0, 20, author).content).isEmpty()
+    }
+
+    @Test
+    fun `발행된 교육글의 댓글은 비로그인도 조회된다`() {
+        education(EducationStatus.PUBLISHED)
+
+        assertThat(commentService.list(20, 0, 20, null).content).isEmpty()
+    }
+}

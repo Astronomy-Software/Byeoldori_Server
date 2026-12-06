@@ -65,6 +65,7 @@ class ListPagingBoundsTest {
             capturingMock<CommentRepository>(captured),
             mock(CommentLikeRepository::class.java),
             mock(NotificationService::class.java),
+            mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java),
         )
 
         val res = service.list(postId = 1, page = -3, size = 100000, user = null)

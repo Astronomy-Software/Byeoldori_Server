@@ -8,6 +8,7 @@ import com.project.byeoldori.community.common.domain.PostType
 import com.project.byeoldori.community.like.repository.CommentLikeRepository
 import com.project.byeoldori.community.post.domain.CommunityPost
 import com.project.byeoldori.community.post.repository.CommunityPostRepository
+import com.project.byeoldori.community.post.repository.EducationPostRepository
 import com.project.byeoldori.notification.service.NotificationService
 import com.project.byeoldori.user.entity.User
 import org.assertj.core.api.Assertions.assertThat
@@ -29,7 +30,7 @@ class CommentDeleteLockTest {
     private val postRepo = mock(CommunityPostRepository::class.java)
     private val commentRepo = mock(CommentRepository::class.java)
     private val service = CommentService(
-        postRepo, commentRepo, mock(CommentLikeRepository::class.java), mock(NotificationService::class.java)
+        postRepo, commentRepo, mock(CommentLikeRepository::class.java), mock(NotificationService::class.java), mock(EducationPostRepository::class.java)
     )
 
     private val author = User(id = 1, email = "a@test.com", passwordHash = "x", name = "a", phone = "010", nickname = "작성자")
