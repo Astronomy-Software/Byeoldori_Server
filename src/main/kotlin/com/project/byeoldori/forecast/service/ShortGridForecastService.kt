@@ -4,6 +4,7 @@ import com.project.byeoldori.forecast.api.KmaCallCircuit
 import com.project.byeoldori.forecast.api.KmaFailures
 import com.project.byeoldori.forecast.api.KmaLoadGovernor
 import com.project.byeoldori.forecast.api.KmaReachability
+import com.project.byeoldori.forecast.api.KmaRetryBudgets
 import com.project.byeoldori.forecast.api.KmaUnreachableException
 import com.project.byeoldori.forecast.api.WeatherData
 import com.project.byeoldori.forecast.dto.ShortForecastResponseDTO
@@ -69,6 +70,7 @@ class ShortGridForecastService(
     private val snapshotStore: ForecastSnapshotStore,
     private val reachability: KmaReachability = KmaReachability(),
     private val loadGovernor: KmaLoadGovernor = KmaLoadGovernor(),
+    private val retryBudgets: KmaRetryBudgets = KmaRetryBudgets(loadGovernor = loadGovernor),
 ) {
 
     /**
@@ -218,11 +220,14 @@ class ShortGridForecastService(
      */
     fun updateAllShortTMEFData(tmfc: String, tmefList: List<String>): Mono<Void> {
         // 직전 주기가 기상청 연결 실패로 끝났으면 어차피 보낼 첫 요청(첫 tmef 의 TMP) 1건으로 먼저 떠본다
-        return reachability.probeThen(
-            "단기",
-            probe = { weatherData.fetchShortForecast(tmfc, tmefList.first(), ForecastElement.TMP) },
-            cycle = { fetchShortGrids(tmfc, tmefList) }
-        )
+        // 응답 지연으로 다시 보내는 요청은 이 주기 첫 요청 수에 비례한 예산 안에서만(KmaRetryBudget)
+        return retryBudgets.withBudget("단기", tmefList.size * ELEMENTS_PER_TMEF) {
+            reachability.probeThen(
+                "단기",
+                probe = { weatherData.fetchShortForecast(tmfc, tmefList.first(), ForecastElement.TMP) },
+                cycle = { fetchShortGrids(tmfc, tmefList) }
+            )
+        }
             .doOnSubscribe { cycleRunning.set(true) }
             .doFinally { cycleRunning.set(false) }
             .flatMap { listOfGrids ->
@@ -270,7 +275,7 @@ class ShortGridForecastService(
      * 직전 정규 주기에 못 받은 시각만 같은 발표(tmfc)로 한 번 더 받는다(주기 사이에 스케줄러가 정해진 횟수만 부른다).
      * - 직전 주기의 발표가 [expectedTmfc] 와 다르면(새 발표를 아직 못 받았거나 이미 지난 발표) 하지 않는다.
      * - 정규 주기가 도는 중이거나 다른 보충이 도는 중이면 하지 않는다.
-     * - 최근 기상청 실패 비율이 [skipRatio] 이상이면 하지 않는다(부담을 늘리지 않게). 동시 수·재요청 간격은 정규 주기와 같은 규칙.
+     * - 최근 기상청 실패 비율이 [skipRatio] 이상이면 하지 않는다(부담을 늘리지 않게). 동시 수·재요청 간격·재요청 예산은 정규 주기와 같은 규칙.
      * - 받은 시각에는 그 발표시각을 붙이고, 그 사이 정규 주기가 새 발표를 반영했으면 결과를 버린다.
      * 반환: 이번에 채운 시각 수.
      */
@@ -297,7 +302,7 @@ class ShortGridForecastService(
         }
         if (!refillRunning.compareAndSet(false, true)) return Mono.just(0)
         logger.info("[단기 보충] 시작: tmfc={}, 못 받은 시각 {}개, 기상청 요청 {}건", cycle.tmfc, targets.size, targets.size * ELEMENTS_PER_TMEF)
-        return fetchShortGrids(cycle.tmfc, targets, "단기 보충")
+        return retryBudgets.withBudget("단기 보충", targets.size * ELEMENTS_PER_TMEF) { fetchShortGrids(cycle.tmfc, targets, "단기 보충") }
             .map { got -> mergeRefill(cycle.tmfc, got) }
             .onErrorResume { e ->
                 logger.warn("[단기 보충] 실패: {}", KmaFailures.describe(e))

@@ -194,6 +194,128 @@ class KmaLoadGovernorTest {
         assertThat(g.isBusy).isFalse()
     }
 
+    // ── 수집 주기당 재시도 예산(KmaRetryBudget) ──
+
+    private fun always504(calls: AtomicInteger) = WebClient.builder().baseUrl("https://apihub.kma.go.kr").exchangeFunction { _ ->
+        calls.incrementAndGet()
+        Mono.just(ClientResponse.create(HttpStatus.GATEWAY_TIMEOUT).build())
+    }.build()
+
+    private fun weatherData(client: WebClient, g: KmaLoadGovernor) = WeatherData(client, WeatherApiProperties("test-key"), g).also {
+        it.transientRetryDelay = Duration.ofMillis(1)
+        it.busyRetryDelay = Duration.ofMillis(1)
+    }
+
+    // 요청 n건을 차례로 보내고(실패는 삼킨다) 한 주기로 묶는다
+    private fun cycle(budgets: KmaRetryBudgets, wd: WeatherData, n: Int, planned: Int = 0): List<Throwable> {
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        budgets.withBudget("단기", planned) {
+            reactor.core.publisher.Flux.range(0, n)
+                .concatMap { i -> wd.fetchShortForecast("2026120708", "2026120709", "V$i").onErrorResume { errors += it; Mono.empty() } }
+                .then(Mono.just(true))
+        }.block()
+        return errors
+    }
+
+    @Test
+    fun `주기 안에서 다시 보낸 요청이 예산(첫 요청의 20퍼센트, 최소 5건)에 닿으면 더 다시 보내지 않고 실패로 둔다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(KmaRetryBudget::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            val calls = AtomicInteger()
+            val g = KmaLoadGovernor(MutableClock(), minSamples = 1000)   // 혼잡 판단은 하지 않게
+            val errors = cycle(KmaRetryBudgets(loadGovernor = g), weatherData(always504(calls), g), n = 10)
+
+            // 예산이 없으면 10 + 20(요청마다 2번) = 30건. 한도 max(5, 10 x 20%) = 5건만 다시 보낸다
+            assertThat(calls.get()).isEqualTo(15)
+            assertThat(errors).hasSize(10).allSatisfy {
+                assertThat(it).isInstanceOf(WebClientResponseException.GatewayTimeout::class.java)   // 원래 실패 그대로 올라간다
+            }
+            val msgs = appender.list.map { it.formattedMessage }
+            assertThat(msgs).`as`("주기당 한 줄").hasSize(1)
+            assertThat(msgs[0]).isEqualTo(
+                "[단기] 재시도 예산 소진: 첫 요청 10건, 다시 보냄 5건(한도 5건 = 첫 요청의 20%), 다시 보내지 않고 실패 처리 8건 — 그 시각·요소는 직전 값 유지"
+            )
+
+            // 예산은 주기마다 새로 시작한다
+            calls.set(0)
+            cycle(KmaRetryBudgets(loadGovernor = g), weatherData(always504(calls), g), n = 1)
+            assertThat(calls.get()).isEqualTo(3)
+        } finally {
+            logger.detachAppender(appender)
+        }
+    }
+
+    @Test
+    fun `실패가 드물면 예산에 닿지 않아 예전처럼 요청마다 2번까지 다시 보내고 로그도 남기지 않는다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(KmaRetryBudget::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            val calls = AtomicInteger()
+            // 요청 20건 중 첫 두 요청만 504 두 번 뒤 성공(다시 보냄 4건 < 한도 max(5, 20 x 20%) = 5)
+            val failFirst = setOf(0, 1, 3, 4)
+            val client = WebClient.builder().baseUrl("https://apihub.kma.go.kr").exchangeFunction { _ ->
+                if (calls.getAndIncrement() in failFirst) Mono.just(ClientResponse.create(HttpStatus.GATEWAY_TIMEOUT).build())
+                else Mono.just(ClientResponse.create(HttpStatus.OK).body("ok").build())
+            }.build()
+            val g = KmaLoadGovernor(MutableClock(), minSamples = 1000)
+            val errors = cycle(KmaRetryBudgets(loadGovernor = g), weatherData(client, g), n = 20, planned = 20)
+
+            assertThat(errors).isEmpty()
+            assertThat(calls.get()).isEqualTo(24)
+            assertThat(appender.list).isEmpty()
+        } finally {
+            logger.detachAppender(appender)
+        }
+    }
+
+    @Test
+    fun `예산 한도는 예정 첫 요청 수와 보낸 수 중 큰 쪽의 20퍼센트(최소 5건)이고, 혼잡 모드면 10퍼센트다`() {
+        val calm = KmaLoadGovernor(MutableClock())
+        val busy = KmaLoadGovernor(MutableClock()).apply { repeat(20) { onFailure(status(504)) } }
+        assertThat(busy.isBusy).isTrue()
+
+        fun granted(b: KmaRetryBudget): Int { var n = 0; while (n < 1000 && b.tryRetry()) n++; return n }
+        assertThat(granted(KmaRetryBudgets(loadGovernor = calm).newBudget("단기", planned = 100))).isEqualTo(20)
+        assertThat(granted(KmaRetryBudgets(loadGovernor = busy).newBudget("단기", planned = 100))).isEqualTo(10)
+        assertThat(granted(KmaRetryBudgets(loadGovernor = calm).newBudget("실황", planned = 7))).isEqualTo(5)    // 최소 5건
+        assertThat(granted(KmaRetryBudgets(loadGovernor = busy).newBudget("실황", planned = 7))).isEqualTo(5)
+
+        // 예정보다 많이 보냈으면 보낸 수 기준
+        val b = KmaRetryBudgets(loadGovernor = calm).newBudget("초단기", planned = 10)
+        repeat(50) { b.onFirstCall() }
+        assertThat(b.limit(busy = false)).isEqualTo(10)
+        assertThat(b.limit(busy = true)).isEqualTo(5)
+
+        // 설정으로 바꿀 수 있다(forecast.retry-budget.*)
+        val props = com.project.byeoldori.forecast.config.KmaRetryBudgetProperties(ratio = 0.5, busyRatio = 0.25, minRetries = 2)
+        assertThat(granted(KmaRetryBudgets(props, calm).newBudget("단기", planned = 100))).isEqualTo(50)
+        assertThat(granted(KmaRetryBudgets(props, busy).newBudget("단기", planned = 100))).isEqualTo(25)
+        assertThat(granted(KmaRetryBudgets(props, calm).newBudget("단기", planned = 1))).isEqualTo(2)
+    }
+
+    @Test
+    fun `혼잡 모드에서 예산을 다 쓰면 로그에 혼잡 모드 한도였음을 적는다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(KmaRetryBudget::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            val calls = AtomicInteger()
+            val busy = KmaLoadGovernor(MutableClock()).apply { repeat(20) { onFailure(status(504)) } }
+            cycle(KmaRetryBudgets(loadGovernor = busy), weatherData(always504(calls), busy), n = 4, planned = 60)
+
+            // 한도 max(5, 60 x 10%) = 6 → 세 요청이 2번씩 다시 보내고 네 번째는 다시 보내지 않음
+            assertThat(calls.get()).isEqualTo(10)
+            assertThat(appender.list.map { it.formattedMessage }).containsExactly(
+                "[단기] 재시도 예산 소진: 첫 요청 4건, 다시 보냄 6건(한도 6건 = 첫 요청의 10%, 혼잡 모드), 다시 보내지 않고 실패 처리 1건 — 그 시각·요소는 직전 값 유지"
+            )
+        } finally {
+            logger.detachAppender(appender)
+        }
+    }
+
     @Test
     fun `혼잡 중에 표본이 20건 아래로 줄어도 응답이 남아 있으면 나오지 않고, 5분 동안 응답이 없으면 나온다`() {
         val clock = MutableClock()

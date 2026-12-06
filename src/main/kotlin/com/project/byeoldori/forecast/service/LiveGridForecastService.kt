@@ -2,6 +2,7 @@ package com.project.byeoldori.forecast.service
 
 import com.project.byeoldori.forecast.api.KmaFailures
 import com.project.byeoldori.forecast.api.KmaReachability
+import com.project.byeoldori.forecast.api.KmaRetryBudgets
 import com.project.byeoldori.forecast.api.WeatherData
 import com.project.byeoldori.forecast.dto.LiveForecastResponseDTO
 import com.project.byeoldori.forecast.snapshot.ForecastSnapshotKind
@@ -50,7 +51,8 @@ object LiveGridCellCodec : GridCellCodec<LiveGridCell> {
 class LiveGridForecastService(
     private val weatherData: WeatherData,
     private val snapshotStore: ForecastSnapshotStore,
-    private val reachability: KmaReachability = KmaReachability()
+    private val reachability: KmaReachability = KmaReachability(),
+    private val retryBudgets: KmaRetryBudgets = KmaRetryBudgets(),
 ) {
     private val logger = LoggerFactory.getLogger(this::class.java)
     // 갱신 시 새 격자를 완성한 뒤 참조를 원자적으로 교체(@Volatile). 읽기는 현재 참조를 그대로 사용.
@@ -67,11 +69,14 @@ class LiveGridForecastService(
      */
     fun updateLiveData(tmfc: String): Mono<Void> {
         // 직전 주기가 기상청 연결 실패로 끝났으면 어차피 보낼 첫 요청(T1H) 1건으로 먼저 떠본다
-        return reachability.probeThen(
-            "실황",
-            probe = { weatherData.fetchLiveWeather(tmfc, ForecastElement.T1H) },
-            cycle = { fetchLiveGrid(tmfc) }
-        ).flatMap { grid ->
+        // 응답 지연으로 다시 보내는 요청은 이 주기 첫 요청 수에 비례한 예산 안에서만(KmaRetryBudget)
+        return retryBudgets.withBudget("실황", ELEMENTS.size) {
+            reachability.probeThen(
+                "실황",
+                probe = { weatherData.fetchLiveWeather(tmfc, ForecastElement.T1H) },
+                cycle = { fetchLiveGrid(tmfc) }
+            )
+        }.flatMap { grid ->
             if (grid.isEmpty() || grid[0].isEmpty()) {
                 logger.warn("실황 격자 데이터가 비어 있어 기존 캐시를 유지합니다. (tmfc=$tmfc)")
                 return@flatMap Mono.empty<Void>()
