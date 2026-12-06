@@ -4,7 +4,8 @@ import jakarta.servlet.http.HttpServletRequest
 import org.springframework.util.AntPathMatcher
 
 /**
- * 로그인 없이 열람할 수 있는 조회(GET) 주소.
+ * 로그인 없이 열람할 수 있는 조회(GET·HEAD) 주소.
+ * HEAD 는 링크 검사기·일부 크롤러가 쓰며 Spring MVC 가 같은 GET 핸들러로 처리한다(조회수는 세지 않음, PostViewCounter).
  * SecurityConfig 의 permitAll 과 JWT 필터의 "토큰이 잘못돼도 비로그인으로 계속 진행" 판단이 같은 목록을 쓴다.
  */
 object PublicReadPaths {
@@ -18,10 +19,12 @@ object PublicReadPaths {
         "/community/posts/*/comments",
     )
 
+    val METHODS = setOf("GET", "HEAD")
+
     private val matcher = AntPathMatcher()
 
     fun matches(request: HttpServletRequest): Boolean {
-        if (request.method != "GET") return false
+        if (request.method !in METHODS) return false
         val path = request.requestURI.removePrefix(request.contextPath ?: "")
         return PATTERNS.any { matcher.match(it, path) }
     }
@@ -31,5 +34,5 @@ object PublicReadPaths {
      * 필터는 경로를 소문자로 맞추므로 PATTERNS 의 고정 부분은 소문자로만 쓴다.
      */
     fun matchesPath(method: String, path: String): Boolean =
-        method == "GET" && PATTERNS.any { matcher.match(it, path) }
+        method in METHODS && PATTERNS.any { matcher.match(it, path) }
 }

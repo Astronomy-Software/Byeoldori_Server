@@ -350,6 +350,14 @@ class RateLimitFilterTest {
     }
 
     @Test
+    fun `HEAD 도 GET 과 같은 버킷으로 센다`() {
+        publicCounts()
+        publicGet("/community/posts/1", ip = "198.51.100.8", method = "HEAD")
+        publicGet("/community/posts/1", ip = "198.51.100.8")
+        assertThat(counts).containsExactlyEntriesOf(mapOf("rate:public:198.51.100.8" to 2L))
+    }
+
+    @Test
     fun `공개 주소라도 GET 이 아니면, 공개가 아닌 GET 은 이 한도로 세지 않는다`() {
         publicCounts()
         publicGet("/community/FREE/posts", ip = "198.51.100.6", method = "POST")

@@ -87,6 +87,8 @@ class SecurityConfig(
                     // 관측지·커뮤니티 조회는 검색 엔진 색인을 위해 비로그인도 열람 가능(읽기 전용).
                     // 쓰기 계열과 /community/home/*, /me/** 는 아래 authenticated 로 유지된다.
                     .requestMatchers(HttpMethod.GET, *PublicReadPaths.PATTERNS).permitAll()
+                    // HEAD 도 GET 과 같게(링크 검사기·크롤러). 예전에는 401 이었다
+                    .requestMatchers(HttpMethod.HEAD, *PublicReadPaths.PATTERNS).permitAll()
                     .anyRequest().authenticated()
             }
             .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter::class.java)

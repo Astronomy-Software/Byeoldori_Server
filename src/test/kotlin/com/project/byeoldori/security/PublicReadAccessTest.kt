@@ -133,6 +133,14 @@ class PublicReadAccessTest {
     }
 
     @Test
+    fun `비로그인 HEAD 도 공개 주소 7곳은 GET 과 같이 200, 그 밖은 401`() {
+        publicGets.forEach { assertThat(status(HttpMethod.HEAD, it)).describedAs(it).isEqualTo(200) }
+        assertThat(status(HttpMethod.HEAD, "/community/posts/1", "not-a-jwt")).isEqualTo(200)
+        assertThat(status(HttpMethod.HEAD, "/community/home/reviews")).isEqualTo(401)
+        assertThat(status(HttpMethod.HEAD, "/me/saved-sites")).isEqualTo(401)
+    }
+
+    @Test
     fun `비로그인 POST 작성과 홈, 내 저장 관측지는 401`() {
         assertThat(status(HttpMethod.POST, "/community/REVIEW/posts")).isEqualTo(401)
         assertThat(status(HttpMethod.GET, "/community/home/reviews")).isEqualTo(401)
