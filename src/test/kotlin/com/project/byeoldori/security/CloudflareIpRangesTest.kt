@@ -17,6 +17,10 @@ class CloudflareIpRangesTest {
         assertThat(CloudflareIpRanges.contains("2606:4700:10::6816:1")).isTrue()
         assertThat(CloudflareIpRanges.contains("2a06:98c7:ffff::1")).isTrue() // 2a06:98c0::/29 끝 쪽
         assertThat(CloudflareIpRanges.contains("2a06:98c8::1")).isFalse()
+        // IPv4-mapped IPv6 표기도 같은 주소로 본다
+        assertThat(CloudflareIpRanges.contains("::ffff:104.16.0.1")).isTrue()
+        assertThat(CloudflareIpRanges.contains("::FFFF:6810:1")).isTrue()   // 104.16.0.1
+        assertThat(CloudflareIpRanges.contains("::ffff:1.2.3.4")).isFalse()
     }
 
     @Test

@@ -50,7 +50,7 @@ class ClientIpResolverTest {
             addHeader(PROXY_SECRET_HEADER, secret)
             addHeader(CLIENT_IP_HEADER, "2001:db8::1")
         }
-        assertThat(ClientIpResolver(secret).resolve(v6)).isEqualTo("2001:db8::1")
+        assertThat(ClientIpResolver(secret).resolve(v6)).isEqualTo("2001:db8:0:0:0:0:0:1")   // 정규화 표기
     }
 
     @Test
@@ -112,5 +112,38 @@ class ClientIpResolverTest {
         assertThat(wrapped!!.remoteAddr).isEqualTo("8.8.8.8")
         assertThat(wrapped!!.getHeader("X-Forwarded-For")).isNull()
         assertThat(ClientIpResolver(secret).resolve(wrapped!!)).isEqualTo("1.2.3.4")
+    }
+
+    // ── 바로 앞 접속자(peer)가 nginx·도커 브리지가 아니면 전달 헤더를 믿지 않는다 ──
+
+    @Test
+    fun `peer 가 공인 IP 면 X-Forwarded-For·프록시 헤더를 무시하고 peer 를 쓴다`() {
+        val resolver = ClientIpResolver(secret)
+        val direct = request("6.6.6.6, 1.2.3.4") {
+            remoteAddr = "198.51.100.20"
+            addHeader(PROXY_SECRET_HEADER, secret)
+            addHeader(CLIENT_IP_HEADER, "203.0.113.7")
+        }
+        assertThat(resolver.resolve(direct)).isEqualTo("198.51.100.20")
+        assertThat(resolver.isFromWebProxy(direct)).isFalse()
+    }
+
+    @Test
+    fun `루프백·사설·ULA peer 는 신뢰한다`() {
+        for (peer in listOf("127.0.0.1", "::1", "10.0.0.5", "172.18.0.1", "192.168.1.2", "fd00::1", "::ffff:172.18.0.1")) {
+            assertThat(ClientIpResolver(secret).resolve(request("1.2.3.4") { remoteAddr = peer })).describedAs(peer).isEqualTo("1.2.3.4")
+        }
+        for (peer in listOf("8.8.8.8", "2001:db8::1", "172.32.0.1")) {
+            assertThat(ClientIpResolver(secret).resolve(request("1.2.3.4") { remoteAddr = peer })).describedAs(peer).isNotEqualTo("1.2.3.4")
+        }
+    }
+
+    @Test
+    fun `같은 주소는 표기가 달라도 같은 값(IPv4-mapped IPv6, 대소문자, 생략 표기)`() {
+        val resolver = ClientIpResolver(secret)
+        assertThat(resolver.resolve(request("::ffff:1.2.3.4"))).isEqualTo("1.2.3.4")
+        assertThat(resolver.resolve(request("::FFFF:102:304"))).isEqualTo("1.2.3.4")
+        assertThat(resolver.resolve(request("2001:DB8::1"))).isEqualTo(resolver.resolve(request("2001:db8:0:0::1")))
+        assertThat(resolver.resolve(request("1.2.3.4") { remoteAddr = "::ffff:203.0.113.9" })).isEqualTo("203.0.113.9")
     }
 }

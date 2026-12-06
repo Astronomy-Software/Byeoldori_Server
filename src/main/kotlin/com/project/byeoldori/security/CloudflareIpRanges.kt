@@ -1,8 +1,5 @@
 package com.project.byeoldori.security
 
-import java.net.Inet6Address
-import java.net.InetAddress
-
 /**
  * Cloudflare 가 공개한 IP 대역.
  *
@@ -55,34 +52,14 @@ object CloudflareIpRanges {
         }
     }
 
-    // ranges 초기화가 toBytes 를 부르므로 정규식을 먼저 둔다(object 프로퍼티는 적힌 순서로 초기화된다)
-    private val IPV4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
-    private val IPV6 = Regex("^[0-9A-Fa-f:]+$")
-
     private val ranges: List<Cidr> = CIDRS.map { cidr ->
         val (ip, prefix) = cidr.split("/")
-        Cidr(requireNotNull(toBytes(ip)) { "잘못된 대역: $cidr" }, prefix.toInt())
+        Cidr(requireNotNull(IpAddresses.parse(ip)) { "잘못된 대역: $cidr" }.address, prefix.toInt())
     }
 
+    /** IP 리터럴(IPv4-mapped IPv6 포함)이 공개 대역 안이면 true. 파싱은 IpAddresses 와 같다(DNS 조회 없음). */
     fun contains(ip: String?): Boolean {
-        val addr = toBytes(ip?.trim()) ?: return false
+        val addr = IpAddresses.parse(ip)?.address ?: return false
         return ranges.any { it.contains(addr) }
-    }
-
-    // IP 리터럴만 바이트로 바꾼다. 호스트 이름처럼 보이는 값은 받지 않는다(InetAddress 가 DNS 를 조회하지 않도록).
-    private fun toBytes(ip: String?): ByteArray? {
-        if (ip.isNullOrEmpty()) return null
-        IPV4.matchEntire(ip)?.let { m ->
-            val octets = m.groupValues.drop(1).map { it.toInt() }
-            if (octets.any { it > 255 }) return null
-            return octets.map { it.toByte() }.toByteArray()
-        }
-        // ':' 가 있는 문자열은 InetAddress 가 IPv6 리터럴로만 해석한다(틀리면 예외, DNS 조회 없음)
-        if (!ip.contains(':') || !IPV6.matches(ip)) return null
-        return try {
-            (InetAddress.getByName(ip) as? Inet6Address)?.address
-        } catch (e: Exception) {
-            null
-        }
     }
 }
