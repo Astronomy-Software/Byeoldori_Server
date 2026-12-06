@@ -70,6 +70,8 @@ class SystemConfigServiceTest {
     @Test
     fun `새 키는 save 로 만든다`() {
         `when`(repo.findById("fresh")).thenReturn(Optional.empty())
+        // save 는 null 을 돌려주지 않는다고 선언돼 있어(Spring Data @NonNullApi), Kotlin 2 는 반환값의 null 을 검사한다
+        `when`(repo.save(any(SystemConfig::class.java))).thenAnswer { it.getArgument(0) }
 
         service.set("fresh", "v")
 
