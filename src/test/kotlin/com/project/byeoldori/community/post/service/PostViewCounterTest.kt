@@ -58,15 +58,17 @@ class PostViewCounterTest {
     // ── 조회자 키 ──
 
     @Test
-    fun `로그인 사용자는 사용자 id, 비로그인은 IP·UA 해시(IP 원문은 남기지 않는다)`() {
+    fun `로그인 사용자는 사용자 id, 비로그인은 IP 해시(IP 원문은 남기지 않고 User-Agent 는 넣지 않는다)`() {
         assertThat(counter.viewerOf(req(), reader)).isEqualTo("u:7")
 
         val anon = counter.viewerOf(req(), null)!!
         assertThat(anon).matches("a:[0-9a-f]{32}").doesNotContain("203.0.113.7")
-        assertThat(counter.viewerOf(req(), null)).isEqualTo(anon)                          // 같은 IP·UA → 같은 키
         assertThat(counter.viewerOf(req(ip = "203.0.113.8"), null)).isNotEqualTo(anon)     // 다른 IP
-        assertThat(counter.viewerOf(req(ua = "Mozilla/5.0 Firefox/133.0"), null)).isNotEqualTo(anon)
-        assertThat(counter.viewerOf(req(ua = null), null)).matches("a:[0-9a-f]{32}")       // UA 없어도 IP 로 센다
+        // User-Agent 를 바꾸거나 빼도 같은 조회자(UA 를 바꿔 가며 조회수를 올릴 수 없다)
+        assertThat(counter.viewerOf(req(ua = "Mozilla/5.0 Firefox/133.0"), null)).isEqualTo(anon)
+        assertThat(counter.viewerOf(req(ua = null), null)).isEqualTo(anon)
+        // 같은 주소의 다른 표기도 같은 조회자
+        assertThat(counter.viewerOf(req(ip = "::ffff:203.0.113.7"), null)).isEqualTo(anon)
     }
 
     @Test
@@ -145,6 +147,66 @@ class PostViewCounterTest {
         service.detail(10, null, "a:x")
         service.detail(10, null, "a:x")
         verify(postRepo, times(1)).increaseViewCount(10L)
+    }
+
+    @Test
+    fun `release 는 기록을 지우고, Redis 오류여도 예외를 내지 않는다`() {
+        counter.release(1, "u:7")
+        verify(redis).delete("view:1:u:7")
+        `when`(redis.delete(anyString())).thenThrow(RedisConnectionFailureException("down"))
+        counter.release(1, "u:7")
+    }
+
+    // Redis SET NX·DEL 을 흉내 낸 실제 PostViewCounter 로, 첫 시도가 실패하면 다시 볼 때 센다
+    private fun inMemoryCounter(): PostViewCounter {
+        val store = mutableSetOf<String>()
+        @Suppress("UNCHECKED_CAST")
+        val memOps = mock(ValueOperations::class.java) as ValueOperations<String, String>
+        `when`(memOps.setIfAbsent(anyString(), anyString(), eq(Duration.ofHours(24)))).thenAnswer { store.add(it.getArgument(0)) }
+        val memRedis = mock(StringRedisTemplate::class.java)
+        `when`(memRedis.opsForValue()).thenReturn(memOps)
+        `when`(memRedis.delete(anyString())).thenAnswer { store.remove(it.getArgument<String>(0)) }
+        return PostViewCounter(memRedis, ClientIpResolver(""))
+    }
+
+    private fun serviceWith(counter: PostViewCounter) = PostService(
+        postRepo, mock(ReviewPostRepository::class.java), eduRepo, mock(PostImageRepository::class.java),
+        mock(FreePostRepository::class.java), mock(ObservationSiteRepository::class.java), mock(LikeRepository::class.java),
+        mock(EducationRatingRepository::class.java), mock(StorageService::class.java), mock(ContentTargetService::class.java),
+        mock(EducationProgramRepository::class.java), mock(UploadedFileService::class.java), counter,
+    )
+
+    @Test
+    fun `상세 - 조회수 증가가 실패하면 기록을 지워, 다시 볼 때 센다`() {
+        stubPost()
+        `when`(postRepo.increaseViewCount(10L)).thenThrow(org.springframework.dao.QueryTimeoutException("db")).thenReturn(1)
+        val svc = serviceWith(inMemoryCounter())
+
+        org.assertj.core.api.Assertions.assertThatThrownBy { svc.detail(10, null, "a:x") }
+            .isInstanceOf(org.springframework.dao.QueryTimeoutException::class.java)
+        svc.detail(10, null, "a:x")   // 재시도는 센다
+        svc.detail(10, null, "a:x")   // 그다음은 24시간 중복
+        verify(postRepo, times(2)).increaseViewCount(10L)
+    }
+
+    @Test
+    fun `상세 - 증가 뒤 트랜잭션이 롤백되면 기록을 지우고, 커밋되면 남긴다`() {
+        stubPost()
+        val svc = serviceWith(inMemoryCounter())
+        fun inTransaction(status: Int) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization()
+            try {
+                svc.detail(10, null, "a:x")
+                org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()
+                    .forEach { it.afterCompletion(status) }
+            } finally {
+                org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization()
+            }
+        }
+        inTransaction(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK)
+        inTransaction(org.springframework.transaction.support.TransactionSynchronization.STATUS_COMMITTED)   // 롤백분은 지워져 다시 센다
+        inTransaction(org.springframework.transaction.support.TransactionSynchronization.STATUS_COMMITTED)   // 커밋분은 남아 중복
+        verify(postRepo, times(2)).increaseViewCount(10L)
     }
 
     @Test

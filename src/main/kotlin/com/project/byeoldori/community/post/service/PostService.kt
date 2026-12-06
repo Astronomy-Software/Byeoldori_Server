@@ -21,6 +21,8 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.*
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 
 @Service
 @Transactional
@@ -230,6 +232,27 @@ class PostService(
     }
 
     /**
+     * firstView 로 Redis 에 기록을 잡은 뒤 DB 조회수를 올린다. 증가가 실패하거나 트랜잭션이 커밋되지 못하면
+     * Redis 기록을 지워, 세지 못한 조회 때문에 같은 사람의 다음 조회가 24시간 동안 막히지 않게 한다.
+     */
+    private fun increaseViewCountOrRelease(postId: Long, viewer: String) {
+        val inTransaction = TransactionSynchronizationManager.isSynchronizationActive()
+        if (inTransaction) {
+            TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+                override fun afterCompletion(status: Int) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) viewCounter.release(postId, viewer)
+                }
+            })
+        }
+        try {
+            if (postRepo.increaseViewCount(postId) == 0) throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+        } catch (e: Exception) {
+            if (!inTransaction) viewCounter.release(postId, viewer)
+            throw e
+        }
+    }
+
+    /**
      * 글 상세. viewer 는 PostViewCounter.viewerOf 가 정한 조회자 키이며, null 이면(봇·SSR·HEAD) 조회수에 넣지 않는다.
      */
     @Transactional
@@ -245,8 +268,7 @@ class PostService(
         // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
         // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
         if (viewer != null && found.author.id != user?.id && viewCounter.firstView(postId, viewer)) {
-            val updated = postRepo.increaseViewCount(postId)
-            if (updated == 0) throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+            increaseViewCountOrRelease(postId, viewer)
         }
 
         // 증가 쿼리가 영속성 컨텍스트를 비우므로 다시 읽어 최신 조회수를 돌려준다
