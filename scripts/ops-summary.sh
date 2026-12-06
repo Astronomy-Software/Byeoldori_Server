@@ -50,7 +50,8 @@ busy_secs=$(curl -s --max-time 30 -G "$LOKI" \
   | grep -o '"value":\[[^]]*\]' | grep -o '"[0-9.]*"\]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0)
 busy_skip=$(count '|= "혼잡으로 직전 주기에 하나도 받지 못해"')
 
-# 단기 보충 수집(정규 주기에 못 받은 시각만 다시 받음): 실행 횟수, 기상청 요청 수 합, 채운 시각 수 합, 실패 비율이 높아 건너뛴 횟수
+# 단기 보충 수집(정규 주기에 못 받은 시각만 다시 받음): 실행 횟수, 기상청 요청 수 합, 채운 시각 수 합,
+# 건너뛴 횟수(최근 실패 비율이 높거나 혼잡 모드라서 — 괄호 안은 그중 혼잡 모드)
 sumv() {   # sumv <줄 필터> <정규식(?P<v>..)>
   curl -s --max-time 30 -G "$LOKI" --data-urlencode "query=sum(sum_over_time(${SEL} $1 | regexp \"$2\" | unwrap v [${HOURS}h]))" \
     | grep -o '"value":\[[^]]*\]' | grep -o '"[0-9.]*"\]' | tr -d '"]' | cut -d. -f1 | head -1 | grep . || echo 0
@@ -58,13 +59,16 @@ sumv() {   # sumv <줄 필터> <정규식(?P<v>..)>
 refill_runs=$(count '|= "[단기 보충] 시작"')
 refill_calls=$(sumv '|= "[단기 보충] 시작"' '기상청 요청 (?P<v>[0-9]+)건')
 refill_filled=$(sumv '|= "개 채움"' '(?P<v>[0-9]+)개 채움')
-refill_skip=$(count '|= "[단기 보충] 최근 기상청 실패 비율"')
+refill_skip=$(count '|~ "\\[단기 보충\\] (최근 기상청 실패 비율|기상청 혼잡 모드라 건너뜀)"')
+refill_busy=$(count '|= "[단기 보충] 기상청 혼잡 모드라 건너뜀"')
+# 수집 주기 안에서 응답 지연 재요청 예산(KmaRetryBudget)을 다 써서 더 다시 보내지 않은 주기 수
+retry_budget=$(count '|= "재시도 예산 소진"')
 
 echo "별도리 수집 요약 — 지난 ${HOURS}시간 ($(TZ=Asia/Seoul date '+%F %H:%M') KST 기준)"
 echo "실황    주기 ${live_cycles} / 성공 ${live_ok} ($(pct "$live_ok" "$live_cycles")) / 요소 일부 실패 ${live_partial} / 주기 전체 실패 ${live_fail}"
 echo "초단기  주기 ${ultra_cycles} / 성공 ${ultra_ok} ($(pct "$ultra_ok" "$ultra_cycles")) / 못 받은 시각 ${ultra_skip} / 직전 값 유지 ${ultra_kept} / 전부 실패 ${ultra_empty} / 재시도 소진 ${ultra_fail}"
 echo "단기    주기 ${short_cycles} / 성공 ${short_ok} ($(pct "$short_ok" "$short_cycles")) / 못 받은 시각 ${short_skip} / 직전 값 유지 ${short_kept} / 재시도 소진 ${short_fail}"
 echo "중기    수집 ${mid_cycles} / 재시도 소진 ${mid_fail}"
-echo "로그    ERROR ${errors} / WARN ${warns} / 기상청 504 ${kma_504} / 응답 시간 초과 ${kma_timeout}"
-echo "단기보충 실행 ${refill_runs} / 기상청 요청 ${refill_calls}건 / 채운 시각 ${refill_filled} / 실패 비율로 건너뜀 ${refill_skip}"
+echo "로그    ERROR ${errors} / WARN ${warns} / 기상청 504 ${kma_504} / 응답 시간 초과 ${kma_timeout} / 재시도 예산 소진 주기 ${retry_budget}"
+echo "단기보충 실행 ${refill_runs} / 기상청 요청 ${refill_calls}건 / 채운 시각 ${refill_filled} / 건너뜀 ${refill_skip}(혼잡 모드 ${refill_busy})"
 echo "혼잡    진입 ${busy_enter} / 해제 ${busy_exit} / 머문 시간 합 $(( busy_secs / 60 ))분(해제된 것만) / 초단기 주기 건너뜀 ${busy_skip}"

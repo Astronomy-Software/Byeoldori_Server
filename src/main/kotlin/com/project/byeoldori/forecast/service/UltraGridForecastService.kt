@@ -4,6 +4,7 @@ import com.project.byeoldori.forecast.api.KmaCallCircuit
 import com.project.byeoldori.forecast.api.KmaFailures
 import com.project.byeoldori.forecast.api.KmaLoadGovernor
 import com.project.byeoldori.forecast.api.KmaReachability
+import com.project.byeoldori.forecast.api.KmaRetryBudgets
 import com.project.byeoldori.forecast.api.KmaUnreachableException
 import com.project.byeoldori.forecast.api.WeatherData
 import com.project.byeoldori.forecast.dto.UltraForecastResponseDTO
@@ -58,6 +59,7 @@ class UltraGridForecastService(
     private val snapshotStore: ForecastSnapshotStore,
     private val reachability: KmaReachability = KmaReachability(),
     private val loadGovernor: KmaLoadGovernor = KmaLoadGovernor(),
+    private val retryBudgets: KmaRetryBudgets = KmaRetryBudgets(loadGovernor = loadGovernor),
 ) {
 
     /**
@@ -186,11 +188,14 @@ class UltraGridForecastService(
             return Mono.empty()
         }
         // 직전 주기가 기상청 연결 실패로 끝났으면 어차피 보낼 첫 요청(첫 tmef 의 T1H) 1건으로 먼저 떠본다
-        return reachability.probeThen(
-            "초단기",
-            probe = { weatherData.fetchUltraShortForecast(tmfc, tmefList.first(), ForecastElement.T1H) },
-            cycle = { fetchUltraShortGrids(tmfc, tmefList) }
-        )
+        // 응답 지연으로 다시 보내는 요청은 이 주기 첫 요청 수에 비례한 예산 안에서만(KmaRetryBudget). 시각마다 7요소
+        return retryBudgets.withBudget("초단기", tmefList.size * 7) {
+            reachability.probeThen(
+                "초단기",
+                probe = { weatherData.fetchUltraShortForecast(tmfc, tmefList.first(), ForecastElement.T1H) },
+                cycle = { fetchUltraShortGrids(tmfc, tmefList) }
+            )
+        }
             .flatMap { listOfGrids ->
                 if (listOfGrids.isEmpty()) {
                     logger.warn("초단기 전체 데이터가 비어 있어 기존 캐시를 유지합니다.")
