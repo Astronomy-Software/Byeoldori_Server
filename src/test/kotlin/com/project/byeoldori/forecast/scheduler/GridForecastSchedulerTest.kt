@@ -183,6 +183,56 @@ class GridForecastSchedulerTest {
         assertThat(cron("deleteOldMidCombinedForecasts")).isEqualTo("0 55 6,18 * * *")
     }
 
+    private fun cronOf(name: String) = org.springframework.scheduling.support.CronExpression.parse(
+        GridForecastScheduler::class.java.getMethod(name)
+            .getAnnotation(org.springframework.scheduling.annotation.Scheduled::class.java).cron
+    )
+
+    @Test
+    fun `단기 보충은 정규 수집 1시간·2시간 뒤에만 돌고, 그때 기대하는 발표는 직전 정규 수집의 발표와 같다`() {
+        val regular = cronOf("clockForShortForecast")
+        val refill = cronOf("refillShortForecast")
+        val dayStart = java.time.LocalDateTime.of(2026, 12, 5, 0, 0)
+        val dayEnd = dayStart.plusDays(1)
+
+        val refillTimes = generateSequence(refill.next(dayStart.minusSeconds(1))) { refill.next(it) }
+            .takeWhile { it.isBefore(dayEnd) }.toList()
+        assertThat(refillTimes).hasSize(16)                                   // 정규 8번 × 보충 2번
+        refillTimes.forEach { t ->
+            // 바로 앞의 정규 수집 시각(xx:15)
+            val lastRegular = generateSequence(regular.next(t.minusHours(4))) { regular.next(it) }
+                .takeWhile { it.isBefore(t) }.last()
+            assertThat(Duration.between(lastRegular, t)).describedAs("$t")
+                .isIn(Duration.ofMinutes(65), Duration.ofMinutes(125))
+            assertThat(com.project.byeoldori.forecast.utils.forecasts.ForecastTimeUtil.getTMFCTimeForShort(t)).describedAs("$t")
+                .isEqualTo(com.project.byeoldori.forecast.utils.forecasts.ForecastTimeUtil.getTMFCTimeForShort(lastRegular))
+        }
+        // 정규 수집 시각과 같은 시(02·05·…·23시)에는 보충하지 않는다
+        assertThat(refillTimes.map { it.hour }).doesNotContainAnyElementsOf((2..23 step 3).toList())
+    }
+
+    @Test
+    fun `단기 보충 스케줄은 지금 시각의 발표를 기대값으로 넘기고, 보충 오류는 onErrorDropped 로 새지 않는다`() {
+        val dropped = mutableListOf<Throwable>()
+        reactor.core.publisher.Hooks.onErrorDropped { dropped.add(it) }
+        try {
+            val passed = mutableListOf<String>()
+            `when`(short.refillMissing(anyString(), anyTime(), org.mockito.ArgumentMatchers.anyDouble())).thenAnswer { inv ->
+                passed += inv.getArgument<String>(0)
+                Mono.error<Int>(IllegalStateException("504 Gateway Timeout"))
+            }
+            val before = com.project.byeoldori.forecast.utils.forecasts.ForecastTimeUtil.getTMFCTimeForShort(java.time.LocalDateTime.now())
+            scheduler().refillShortForecast()
+            val after = com.project.byeoldori.forecast.utils.forecasts.ForecastTimeUtil.getTMFCTimeForShort(java.time.LocalDateTime.now())
+
+            assertThat(passed).hasSize(1)
+            assertThat(passed.single()).isIn(before, after)
+            assertThat(dropped).isEmpty()
+        } finally {
+            reactor.core.publisher.Hooks.resetOnErrorDropped()
+        }
+    }
+
     @Test
     fun `기동 때 중기 예보가 최신이면 기상청을 부르지 않는다`() {
         stubUpdates()
