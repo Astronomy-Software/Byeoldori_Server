@@ -121,6 +121,4 @@ allOpen {
 
 tasks.withType<Test> {
 	useJUnitPlatform()
-	// 테스트는 기동(클래스 로딩·스프링 컨텍스트)이 대부분이라 C1 컴파일러만 써도 충분하고 JIT 부담이 줄어든다
-	jvmArgs("-XX:TieredStopAtLevel=1")
 }
