@@ -80,6 +80,74 @@ class JwtAuthenticationFilterTest {
         }
     }
 
+    private fun runAt(method: String, path: String, token: String): Triple<MockHttpServletResponse, MockFilterChain, MockHttpServletRequest> {
+        val req = MockHttpServletRequest(method, path).apply { addHeader("Authorization", "Bearer $token") }
+        val res = MockHttpServletResponse()
+        val chain = MockFilterChain()
+        filter.doFilter(req, res, chain)
+        return Triple(res, chain, req)
+    }
+
+    private val alice = User(id = 1, email = "u@test.com", passwordHash = "x", name = "u", phone = "010")
+    private val expiredToken get() = JwtUtil("test-secret-key-for-unit-tests-1234567890", -10_000, 1_209_600_000).generateAccessToken("u@test.com")
+    private val forgedToken get() = JwtUtil("another-secret-key-for-unit-tests-0987654321", 3_600_000, 1_209_600_000).generateAccessToken("u@test.com")
+
+    @Test
+    fun `공개 GET 에서 만료·위조·깨진·refresh 토큰은 비로그인으로 다음 필터에 넘어간다(사용자가 있어도 인증·currentUser 없음)`() {
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(alice)
+        listOf(
+            "만료" to expiredToken, "위조" to forgedToken, "깨짐" to "not-a-jwt",
+            "refresh" to jwt.generateRefreshToken("u@test.com"),
+        ).forEach { (kind, token) ->
+            listOf("/community/posts/1", "/observationsites/1/reviews").forEach { path ->
+                SecurityContextHolder.clearContext()
+                val (res, chain, req) = runAt("GET", path, token)
+                assertThat(res.status).describedAs("$kind $path").isEqualTo(200)
+                assertThat(res.contentAsString).describedAs("$kind $path").isEmpty()
+                assertThat(chain.request).describedAs("$kind $path").isNotNull()
+                assertThat(SecurityContextHolder.getContext().authentication).describedAs("$kind $path").isNull()
+                assertThat(req.getAttribute("currentUser")).describedAs("$kind $path").isNull()
+            }
+        }
+    }
+
+    @Test
+    fun `공개 주소여도 GET 이 아니거나 커뮤니티 홈이면 거부된 토큰은 401 이다`() {
+        val refresh = jwt.generateRefreshToken("u@test.com")
+        listOf(
+            "POST" to "/community/posts/1/comments", "PUT" to "/community/posts/1", "DELETE" to "/community/posts/1",
+            "PATCH" to "/observationsites/1", "HEAD" to "/community/posts/1",
+            "GET" to "/community/home/reviews", "GET" to "/community/home",
+        ).forEach { (method, path) ->
+            val (res, chain, _) = runAt(method, path, refresh)
+            assertThat(res.status).describedAs("$method $path").isEqualTo(401)
+            assertThat(chain.request).describedAs("$method $path").isNull()
+        }
+    }
+
+    @Test
+    fun `공개 GET 에서 사용자 조회 중 알 수 없는 오류는 비로그인으로 넘기고, 공개가 아니면 401 이다`() {
+        `when`(lookup.findByEmail("u@test.com")).thenThrow(IllegalStateException("boom"))
+        val token = jwt.generateAccessToken("u@test.com")
+
+        val (publicRes, publicChain, _) = runAt("GET", "/community/posts/1", token)
+        assertThat(publicRes.status).isEqualTo(200)
+        assertThat(publicChain.request).isNotNull()
+        assertThat(SecurityContextHolder.getContext().authentication).isNull()
+
+        val (privateRes, privateChain, _) = runAt("GET", "/users/me", token)
+        assertThat(privateRes.status).isEqualTo(401)
+        assertThat(privateChain.request).isNull()
+    }
+
+    @Test
+    fun `공개 GET 이어도 사용자 조회 중 DB 장애는 비로그인으로 넘기지 않고 503 이다`() {
+        `when`(lookup.findByEmail("u@test.com")).thenThrow(DataAccessResourceFailureException("db down"))
+        val (res, chain, _) = runAt("GET", "/community/posts/1", jwt.generateAccessToken("u@test.com"))
+        assertThat(res.status).isEqualTo(503)
+        assertThat(chain.request).isNull()
+    }
+
     @Test
     fun `refresh 토큰은 여전히 401 이고 위조 토큰은 인증 없이 통과시킨다(기존 동작)`() {
         assertThat(run(jwt.generateRefreshToken("u@test.com")).first.status).isEqualTo(401)
