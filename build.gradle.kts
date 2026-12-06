@@ -105,6 +105,9 @@ dependencies {
     // 달의 위상과 고도 계산을 위한 라이브러리
     implementation("org.apache.commons:commons-math3:3.6.1")
 
+    // 별지도 AI 도우미(Claude API). 버전은 공개된 지 14일이 지난 것 중 가장 새것을 쓴다
+    implementation("com.anthropic:anthropic-java:3.12.0")
+
 }
 
 kotlin {

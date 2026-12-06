@@ -63,8 +63,13 @@ class GlobalExceptionHandler {
         MultipartException::class
     )
     fun handleBadRequest(e: Exception, req: HttpServletRequest): ResponseEntity<ApiResponse<Unit>> {
-        // 예외 원본 메시지(내부 클래스명/필드 경로 등)는 로깅만 하고 클라이언트에는 고정 메시지 반환
-        log.warn("BadRequest at {} -> {}", req.requestURI, e.message)
+        // 클라이언트에는 고정 메시지만 준다. 본문 파싱·값 변환·multipart 오류의 원본 메시지에는 사용자가 보낸 내용
+        // (잘못된 토큰, 필드 이름, 값)이 섞이므로 로그에도 경로와 분류만 남긴다. 누락 계열은 서버가 정한 이름뿐이라 그대로 둔다.
+        if (e is HttpMessageNotReadableException || e is MethodArgumentTypeMismatchException || e is MultipartException) {
+            log.warn("BadRequest at {} -> {}", req.requestURI, e.javaClass.simpleName)
+        } else {
+            log.warn("BadRequest at {} -> {}", req.requestURI, e.message)
+        }
         return ResponseEntity.badRequest().body(ApiResponse.fail(message = "요청 값이 올바르지 않습니다."))
     }
 
