@@ -56,6 +56,10 @@ class OAuthWebClientConfigTest {
     fun `전용 클라이언트는 연결만 받고 응답하지 않는 서버를 응답 타임아웃으로 끊는다`() {
         ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
             val client = OAuthWebClientConfig().oauthWebClient()
+            // Netty 첫 초기화(이벤트 루프·클래스 로딩)는 부하가 큰 PC 에서 수 초 걸려, 그 시간이 아래 측정에 섞이면
+            // 응답 타임아웃(5초)이 아니라 전체 상한(10초)에 걸린 것처럼 보인다. 닫힌 포트로 한 번 보내 미리 초기화한다.
+            val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+            runCatching { client.get().uri("http://127.0.0.1:$closedPort/warmup").retrieve().toBodilessEntity().blockForOAuth() }
             val started = System.nanoTime()
 
             assertThatThrownBy {
