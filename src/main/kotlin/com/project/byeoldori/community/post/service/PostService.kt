@@ -160,8 +160,9 @@ class PostService(
         user: User? = null
     ): PageResponse<PostSummaryResponse> {
 
-        // 앞뒤 공백 제거, 50자 초과는 400, 앞의 5단어만 사용(PublicListLimits)
-        val term = PublicListLimits.keyword(keyword)
+        // 앞뒤 공백 제거, 50자 초과는 400(PublicListLimits). 제목·본문은 SearchKeyword.plan 이 연산자를 지운 뒤
+        // 앞의 5단어만 쓰고, 닉네임은 가운데 공백까지 글자 그대로 찾는다
+        val term = PublicListLimits.keywordWithinLength(keyword)
         val postPage = if (term == null) {
             postRepo.findVisibleByType(type, pageable)
         } else if (searchBy == PostSearchBy.NICKNAME) {

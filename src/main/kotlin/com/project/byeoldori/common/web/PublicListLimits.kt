@@ -16,10 +16,8 @@ object PublicListLimits {
     /** 검색어 최대 글자 수(앞뒤 공백 제외). */
     const val MAX_KEYWORD_LENGTH = 50
 
-    /** 검색어 단어 수 상한. 넘는 단어는 버린다(FULLTEXT 항 수를 묶는다). */
+    /** 제목·본문 검색어 단어 수 상한. FULLTEXT 연산자를 지운 뒤 앞의 단어만 남긴다(SearchKeyword.plan). */
     const val MAX_KEYWORD_WORDS = 5
-
-    private val WHITESPACE = Regex("\\s+")
 
     /** 0..MAX_PAGE 가 아니면 400. 통과하면 그대로 돌려준다. */
     fun page(page: Int): Int {
@@ -38,11 +36,4 @@ object PublicListLimits {
         }
         return trimmed
     }
-
-    /** keywordWithinLength 에 더해 공백을 하나로 모으고 앞의 MAX_KEYWORD_WORDS 단어만 남긴다. */
-    fun keyword(raw: String?): String? =
-        keywordWithinLength(raw)
-            ?.split(WHITESPACE)
-            ?.take(MAX_KEYWORD_WORDS)
-            ?.joinToString(" ")
 }

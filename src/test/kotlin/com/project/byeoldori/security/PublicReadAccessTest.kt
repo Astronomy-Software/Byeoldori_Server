@@ -207,6 +207,7 @@ class PublicReadAccessTest {
             "/community/FREE/posts?page=-1",
             "/observationsites?page=2147483647",
             "/observationsites?page=1001",
+            "/observationsites?page=-1",   // Pageable 이 0 으로 바꾸기 전 원래 값으로 거른다
         )) {
             val res = mvc.perform(request(HttpMethod.GET, path)).andReturn().response
             assertThat(res.status).describedAs(path).isEqualTo(400)
@@ -215,9 +216,8 @@ class PublicReadAccessTest {
             assertThat(body["code"].asText()).describedAs(path).isEqualTo("INVALID_INPUT_VALUE")
             assertThat(body["message"].asText()).describedAs(path).contains("페이지 번호")
         }
-        // 경계값과 음수(Spring Data 가 0 으로 바꿔 넘김)는 정상
+        // 경계값은 정상
         assertThat(status(HttpMethod.GET, "/observationsites?page=1000")).isEqualTo(200)
-        assertThat(status(HttpMethod.GET, "/observationsites?page=-1")).isEqualTo(200)
         assertThat(status(HttpMethod.GET, "/community/FREE/posts?page=1000")).isEqualTo(200)
     }
 

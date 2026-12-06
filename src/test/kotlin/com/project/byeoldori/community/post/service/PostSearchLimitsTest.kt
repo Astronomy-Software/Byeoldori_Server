@@ -49,14 +49,29 @@ class PostSearchLimitsTest {
     private fun search(keyword: String?, by: PostSearchBy) = service.list(PostType.FREE, page, by, keyword, null)
 
     @Test
-    fun `검색어 정리 - 앞뒤 공백 제거, 연속 공백은 하나로, 앞의 5단어만`() {
-        assertThat(PublicListLimits.keyword("  오리온  ")).isEqualTo("오리온")
-        assertThat(PublicListLimits.keyword("가가 나나\t다다  라라 마마 바바 사사")).isEqualTo("가가 나나 다다 라라 마마")
-        assertThat(PublicListLimits.keyword("   ")).isNull()
-        assertThat(PublicListLimits.keyword(null)).isNull()
-        assertThat(PublicListLimits.keyword("가".repeat(50))).hasSize(50)
+    fun `검색어 길이 - 앞뒤 공백 제거 후 50자까지, 비면 null`() {
+        assertThat(PublicListLimits.keywordWithinLength("  오리온  ")).isEqualTo("오리온")
+        assertThat(PublicListLimits.keywordWithinLength("   ")).isNull()
+        assertThat(PublicListLimits.keywordWithinLength(null)).isNull()
+        assertThat(PublicListLimits.keywordWithinLength("가".repeat(50))).hasSize(50)
         // 앞뒤 공백은 길이에 넣지 않는다
-        assertThat(PublicListLimits.keyword("  " + "가".repeat(50) + "  ")).hasSize(50)
+        assertThat(PublicListLimits.keywordWithinLength("  " + "가".repeat(50) + "  ")).hasSize(50)
+    }
+
+    @Test
+    fun `5단어 상한은 FULLTEXT 연산자를 지운 뒤에 센다`() {
+        search("가가+나나+다다+라라+마마+바바+사사", PostSearchBy.TITLE)
+        search("가가\t나나  다다 (라라) 마마 -바바", PostSearchBy.CONTENT)
+        assertThat(calls).containsExactly(
+            "searchByTitle" to "가가 나나 다다 라라 마마*",
+            "searchByContent" to "가가 나나 다다 라라 마마*",
+        )
+    }
+
+    @Test
+    fun `닉네임 검색은 가운데 공백을 글자 그대로 둔다`() {
+        search("  별  보는 사람 ", PostSearchBy.NICKNAME)
+        assertThat(calls.single()).isEqualTo("findVisibleByTypeAndAuthorNickname" to "별  보는 사람")
     }
 
     @Test
