@@ -156,6 +156,31 @@ class PublicReadAccessTest {
     }
 
     @Test
+    fun `공개 주소여도 GET 이 아닌 비로그인 요청은 401 이다`() {
+        listOf(
+            HttpMethod.PUT to "/community/posts/1", HttpMethod.DELETE to "/community/posts/1",
+            HttpMethod.POST to "/community/posts/1/comments", HttpMethod.POST to "/observationsites/1/reviews",
+        ).forEach { (method, path) ->
+            assertThat(status(method, path)).describedAs("$method $path").isEqualTo(401)
+            assertThat(status(method, path, "not-a-jwt")).describedAs("$method $path 깨진 토큰").isEqualTo(401)
+        }
+    }
+
+    @Test
+    fun `인코딩된 경로 구분자로 공개 주소 모양을 흉내 내도 보안 필터에서 거부된다`() {
+        fun rawStatus(uri: String, token: String? = null) =
+            mvc.perform(request(HttpMethod.GET, java.net.URI(uri)).apply { token?.let { header("Authorization", "Bearer $it") } })
+                .andReturn().response.status
+        // 공개 주소(/community/posts/*) 모양이지만 풀면 커뮤니티 홈을 가리킨다 → 방화벽이 400 으로 막는다(200 이 되면 안 된다)
+        listOf("/community/posts/1%2F..%2F..%2Fhome%2Freviews", "/community/posts/..%2Fhome").forEach { uri ->
+            assertThat(rawStatus(uri)).describedAs(uri).isEqualTo(400)
+            assertThat(rawStatus(uri, "not-a-jwt")).describedAs("$uri 깨진 토큰").isEqualTo(400)
+        }
+        // 인코딩된 'home' 은 디코딩해도 홈이라 공개가 아니다
+        assertThat(rawStatus("/community/%68ome/reviews")).isEqualTo(401)
+    }
+
+    @Test
     fun `유효한 토큰으로 공개 GET 은 서비스에 그 사용자가 넘어간다`() {
         val token = jwt.generateAccessToken("alice@test.com")
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, token)).describedAs(it).isEqualTo(200) }

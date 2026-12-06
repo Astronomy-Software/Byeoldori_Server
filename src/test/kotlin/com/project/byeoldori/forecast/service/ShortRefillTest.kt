@@ -132,6 +132,84 @@ class ShortRefillTest {
     }
 
     @Test
+    fun `정규 수집이 도는 중이면 직전 발표가 기대와 같아도 보충하지 않는다`() {
+        val s = service()
+        s.updateAllShortTMEFData("2026120505", wanted).block()
+        failing += "2026120508/2026120512"
+        s.updateAllShortTMEFData("2026120508", wanted).block()
+        failing.clear()
+
+        gatedTmfc = "2026120511"                                          // 11시 발표 정규 수집이 gate 에서 멈춘 채 도는 중
+        val regular = s.updateAllShortTMEFData("2026120511", wanted).toFuture()
+        calls.clear()
+
+        assertThat(s.refillMissing("2026120508", at0820).block()).isEqualTo(0)
+        assertThat(calls.keys.filter { it.startsWith("2026120508/") }).isEmpty()
+
+        gate.tryEmitValue(true)
+        regular.get(5, TimeUnit.SECONDS)
+        // 정규 수집이 끝나면 직전 발표가 11시라 08시 발표 보충은 여전히 하지 않는다
+        assertThat(s.refillMissing("2026120508", at0820).block()).isEqualTo(0)
+        assertThat(calls.keys.filter { it.startsWith("2026120508/") }).isEmpty()
+    }
+
+    @Test
+    fun `다른 보충이 도는 중이면 겹쳐서 보충하지 않는다`() {
+        val s = service()
+        s.updateAllShortTMEFData("2026120505", wanted).block()
+        failing += "2026120508/2026120512"
+        s.updateAllShortTMEFData("2026120508", wanted).block()
+        failing.clear()
+
+        gatedTmfc = "2026120508"
+        val first = s.refillMissing("2026120508", at0820).toFuture()
+        calls.clear()
+        assertThat(s.refillMissing("2026120508", at0820).block()).isEqualTo(0)
+        assertThat(calls).isEmpty()
+
+        gate.tryEmitValue(true)
+        assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(1)
+    }
+
+    @Test
+    fun `지금 정시의 시각은 아직 지나지 않은 것으로 보고 보충한다`() {
+        val s = service()
+        s.updateAllShortTMEFData("2026120505", wanted).block()
+        failing += setOf("2026120508/2026120509", "2026120508/2026120510")
+        s.updateAllShortTMEFData("2026120508", wanted).block()
+        failing.clear()
+        calls.clear()
+
+        // 09:20 — 09시는 지금 정시라 받고, 10시도 받는다
+        assertThat(s.refillMissing("2026120508", at0820.plusHours(1)).block()).isEqualTo(2)
+        assertThat(calls.keys).containsExactlyInAnyOrder("2026120508/2026120509", "2026120508/2026120510")
+    }
+
+    @Test
+    fun `실패 비율이 정확히 50퍼센트면 건너뛰고 그보다 낮으면 보충한다`() {
+        val clock = Clock.fixed(Instant.parse("2026-12-04T23:20:00Z"), ZoneId.of("UTC"))
+        val e504 = WebClientResponseException.create(504, "Gateway Timeout", org.springframework.http.HttpHeaders.EMPTY, ByteArray(0), StandardCharsets.UTF_8)
+        fun prepared(successes: Int, failures: Int): ShortGridForecastService {
+            val governor = KmaLoadGovernor(clock)
+            val s = service(governor)
+            s.updateAllShortTMEFData("2026120505", wanted).block()
+            failing += "2026120508/2026120512"
+            s.updateAllShortTMEFData("2026120508", wanted).block()
+            failing.clear()
+            repeat(successes) { governor.onSuccess() }
+            repeat(failures) { governor.onFailure(e504) }
+            calls.clear()
+            return s
+        }
+
+        assertThat(prepared(successes = 10, failures = 10).refillMissing("2026120508", at0820).block()).isEqualTo(0)
+        assertThat(calls).isEmpty()
+
+        assertThat(prepared(successes = 11, failures = 9).refillMissing("2026120508", at0820).block()).isEqualTo(1)
+        assertThat(calls.keys).containsExactly("2026120508/2026120512")
+    }
+
+    @Test
     fun `보충이 도는 사이 정규 주기가 새 발표를 반영하면 보충 결과는 버리고 새 발표 값을 덮어쓰지 않는다`() {
         val s = service()
         s.updateAllShortTMEFData("2026120505", wanted).block()

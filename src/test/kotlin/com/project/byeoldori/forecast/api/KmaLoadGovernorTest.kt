@@ -76,6 +76,36 @@ class KmaLoadGovernorTest {
     }
 
     @Test
+    fun `30퍼센트 바로 아래(21건 중 6건)는 들어가지 않고, 502 도 혼잡 신호로 센다`() {
+        val g = KmaLoadGovernor(MutableClock())
+        repeat(15) { g.onSuccess() }
+        repeat(6) { g.onFailure(status(504)) }           // 6/21 ≈ 28.6%
+        assertThat(g.isBusy).isFalse()
+        assertThat(g.recentBadRatio()).isLessThan(0.3)
+
+        val h = KmaLoadGovernor(MutableClock())
+        repeat(14) { h.onSuccess() }
+        repeat(6) { h.onFailure(status(502)) }           // 6/20 = 30%
+        assertThat(h.isBusy).isTrue()
+    }
+
+    @Test
+    fun `5분 창 안에서 오래된 혼잡 신호가 빠지며 비율이 15퍼센트 아래로 내려가면 나온다`() {
+        val clock = MutableClock()
+        val g = KmaLoadGovernor(clock)
+        repeat(10) { g.onFailure(status(504)) }           // 01:00:00 실패 10건
+        clock.now = clock.now.plusSeconds(60)
+        repeat(10) { g.onSuccess() }                       // 01:01:00 성공 10건 → 10/20 = 50%, 진입
+        assertThat(g.isBusy).isTrue()
+        clock.now = clock.now.plusSeconds(180)
+        repeat(20) { g.onSuccess() }                       // 01:04:00 → 10/40 = 25%, 아직 혼잡
+        assertThat(g.isBusy).isTrue()
+        clock.now = clock.now.plusSeconds(61)              // 01:05:01 → 실패 10건이 창에서 빠져 0/30, 해제
+        assertThat(g.isBusy).isFalse()
+        assertThat(g.recentBadRatio()).isEqualTo(0.0)
+    }
+
+    @Test
     fun `5분이 지난 응답은 판단에서 빠진다`() {
         val clock = MutableClock()
         val g = KmaLoadGovernor(clock)
