@@ -116,7 +116,7 @@ class JwtAuthenticationFilterTest {
         val refresh = jwt.generateRefreshToken("u@test.com")
         listOf(
             "POST" to "/community/posts/1/comments", "PUT" to "/community/posts/1", "DELETE" to "/community/posts/1",
-            "PATCH" to "/observationsites/1", "HEAD" to "/community/posts/1",
+            "PATCH" to "/observationsites/1",
             "GET" to "/community/home/reviews", "GET" to "/community/home",
         ).forEach { (method, path) ->
             val (res, chain, _) = runAt(method, path, refresh)

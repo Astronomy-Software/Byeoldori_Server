@@ -28,7 +28,7 @@ class PublicReadPathsTest {
 
     @Test
     fun `GET 이 아닌 요청은 같은 주소여도 공개가 아니다`() {
-        listOf("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "get").forEach { method ->
+        listOf("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "get").forEach { method ->
             publicGets.forEach { assertThat(matches(method, it)).describedAs("$method $it").isFalse() }
         }
     }

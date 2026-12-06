@@ -59,6 +59,7 @@ class StarmapAiAccessTest {
     )
     @Import(
         SecurityConfig::class, JwtAuthenticationFilter::class, RateLimitFilter::class, ClientIpResolver::class,
+        com.project.byeoldori.security.PublicReadRateLimitFilter::class, com.project.byeoldori.security.PublicReadRateLimitFilterRegistration::class,
         StarmapAiController::class, GlobalExceptionHandler::class
     )
     class TestApp {
