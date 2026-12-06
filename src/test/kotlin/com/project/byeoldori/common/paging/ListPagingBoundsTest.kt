@@ -15,7 +15,10 @@ import com.project.byeoldori.notification.controller.NotificationController
 import com.project.byeoldori.notification.repository.NotificationRepository
 import com.project.byeoldori.notification.service.NotificationService
 import com.project.byeoldori.user.entity.User
+import com.project.byeoldori.common.exception.InvalidInputException
+import com.project.byeoldori.common.web.PublicListLimits
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
 import org.springframework.data.domain.PageImpl
@@ -43,12 +46,18 @@ class ListPagingBoundsTest {
         }
     }
 
+    private fun assertBadPage(block: () -> Unit) {
+        assertThatThrownBy { block() }
+            .isInstanceOf(InvalidInputException::class.java)
+            .hasMessageContaining("페이지 번호")
+    }
+
     @Test
-    fun `게시글 목록 - 음수 page·0 size 는 보정, 큰 size 는 50 으로 제한`() {
+    fun `게시글 목록 - 0 size 는 보정, 큰 size 는 50 으로 제한`() {
         val captured = Captured()
         val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java))
 
-        controller.list(PostType.FREE, -1, 0, PostSortBy.LATEST, null, PostSearchBy.TITLE, user)
+        controller.list(PostType.FREE, 0, 0, PostSortBy.LATEST, null, PostSearchBy.TITLE, user)
         assertThat(captured.pageable!!.pageNumber).isEqualTo(0)
         assertThat(captured.pageable!!.pageSize).isEqualTo(1)
 
@@ -68,7 +77,7 @@ class ListPagingBoundsTest {
             mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java),
         )
 
-        val res = service.list(postId = 1, page = -3, size = 100000, user = null)
+        val res = service.list(postId = 1, page = 0, size = 100000, user = null)
         assertThat(captured.pageable!!.pageNumber).isEqualTo(0)
         assertThat(captured.pageable!!.pageSize).isEqualTo(100)
         assertThat(res.page).isEqualTo(0)
@@ -76,6 +85,63 @@ class ListPagingBoundsTest {
 
         service.list(postId = 1, page = 0, size = -5, user = null)
         assertThat(captured.pageable!!.pageSize).isEqualTo(1)
+    }
+
+    // ── page 번호 상한: 음수·1000 초과는 500 대신 400 ──
+
+    @Test
+    fun `게시글 목록 - page 는 0~1000 만 받고 밖이면 400`() {
+        val captured = Captured()
+        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java))
+
+        controller.list(PostType.FREE, PublicListLimits.MAX_PAGE, 20, PostSortBy.LATEST, null, PostSearchBy.TITLE, null)
+        assertThat(captured.pageable!!.pageNumber).isEqualTo(1000)
+
+        for (bad in listOf(-1, 1001, Int.MAX_VALUE)) {
+            assertBadPage { controller.list(PostType.FREE, bad, 50, PostSortBy.LATEST, null, PostSearchBy.TITLE, null) }
+        }
+    }
+
+    @Test
+    fun `댓글 목록 - page 는 0~1000 만 받고 밖이면 400`() {
+        val captured = Captured()
+        val service = CommentService(
+            mock(CommunityPostRepository::class.java),
+            capturingMock<CommentRepository>(captured),
+            mock(CommentLikeRepository::class.java),
+            mock(NotificationService::class.java),
+            mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java),
+        )
+        assertThat(service.list(postId = 1, page = 1000, size = 15, user = null).page).isEqualTo(1000)
+        for (bad in listOf(-3, 1001, Int.MAX_VALUE)) {
+            assertBadPage { service.list(postId = 1, page = bad, size = 15, user = null) }
+        }
+    }
+
+    @Test
+    fun `관측지 후기 목록 - page 는 0~1000 만 받고 밖이면 400`() {
+        val siteRepo = mock(com.project.byeoldori.observationsites.repository.ObservationSiteRepository::class.java)
+        org.mockito.Mockito.`when`(siteRepo.existsById(1L)).thenReturn(true)
+        val captured = Captured()
+        val postService = PostService(
+            capturingMock<CommunityPostRepository>(captured),
+            mock(com.project.byeoldori.community.post.repository.ReviewPostRepository::class.java),
+            mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java),
+            mock(com.project.byeoldori.community.post.repository.PostImageRepository::class.java),
+            mock(com.project.byeoldori.community.post.repository.FreePostRepository::class.java),
+            siteRepo,
+            mock(com.project.byeoldori.community.like.repository.LikeRepository::class.java),
+            mock(com.project.byeoldori.community.post.repository.EducationRatingRepository::class.java),
+            mock(com.project.byeoldori.community.common.service.StorageService::class.java),
+            mock(com.project.byeoldori.star.service.ContentTargetService::class.java),
+            mock(com.project.byeoldori.education.program.repository.EducationProgramRepository::class.java),
+            mock(com.project.byeoldori.community.common.service.UploadedFileService::class.java),
+        )
+        postService.listReviewsBySite(1, 1000, 20, null)
+        assertThat(captured.pageable!!.pageNumber).isEqualTo(1000)
+        for (bad in listOf(-1, 1001, Int.MAX_VALUE)) {
+            assertBadPage { postService.listReviewsBySite(1, bad, 20, null) }
+        }
     }
 
     @Test

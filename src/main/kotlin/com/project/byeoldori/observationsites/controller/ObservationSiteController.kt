@@ -1,6 +1,7 @@
 package com.project.byeoldori.observationsites.controller
 
 import com.project.byeoldori.common.web.ApiResponse
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.community.common.dto.toPageResponse
 import com.project.byeoldori.community.post.dto.PostSummaryResponse
@@ -46,10 +47,11 @@ class ObservationSiteController(
 
         // 없는 속성으로 정렬(?sort=foo)하면 PropertyReferenceException 이 캐치올로 가 500 이었다.
         // 허용한 정렬 키만 남기고(없으면 name), size 는 다른 목록 API 처럼 상한을 둔다.
+        // page 는 다른 공개 목록과 같은 상한(PublicListLimits.MAX_PAGE)을 넘으면 400. 음수는 Spring Data 가 이미 0 으로 바꿔 넘긴다.
         internal fun sanitize(pageable: Pageable): Pageable {
             val orders = pageable.sort.filter { it.property in SORTABLE }.toList()
             val sort = if (orders.isEmpty()) Sort.by("name") else Sort.by(orders)
-            return PageRequest.of(pageable.pageNumber, pageable.pageSize.coerceIn(1, MAX_SIZE), sort)
+            return PageRequest.of(PublicListLimits.page(pageable.pageNumber), pageable.pageSize.coerceIn(1, MAX_SIZE), sort)
         }
     }
 

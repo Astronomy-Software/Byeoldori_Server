@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.comment.service
 
 import com.project.byeoldori.common.exception.*
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.comment.domain.Comment
 import com.project.byeoldori.community.comment.dto.CommentResponse
 import com.project.byeoldori.community.comment.repository.CommentRepository
@@ -61,8 +62,8 @@ class CommentService(
 
     @Transactional(readOnly = true)
     fun list(postId: Long, page: Int, size: Int, user: User?): PageResponse<CommentResponse> {
-        // require 는 IllegalArgumentException(→500)이라 범위 밖 값은 거부 대신 보정한다(size 상한 포함).
-        val safePage = page.coerceAtLeast(0)
+        // page 는 0..PublicListLimits.MAX_PAGE 밖이면 400. size 는 거부 대신 보정한다(상한 포함).
+        val safePage = PublicListLimits.page(page)
         val safeSize = size.coerceIn(1, 100)
 
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(글 상세와 같은 규칙)

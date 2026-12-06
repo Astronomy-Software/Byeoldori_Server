@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.post.service
 
 import com.project.byeoldori.common.exception.*
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.domain.*
 import com.project.byeoldori.community.common.dto.*
 import com.project.byeoldori.community.common.service.StorageService
@@ -184,7 +185,7 @@ class PostService(
         if (!siteRepo.existsById(siteId)) throw NotFoundException(ErrorCode.SITE_NOT_FOUND)
         // 같은 시각에 쓴 글끼리도 순서가 페이지마다 바뀌지 않도록 id 를 보조 정렬로 둔다
         val pageable = PageRequest.of(
-            page.coerceAtLeast(0), size.coerceIn(1, 50),
+            PublicListLimits.page(page), size.coerceIn(1, 50),
             Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))
         )
         val postPage = postRepo.findReviewsBySiteId(siteId, pageable)

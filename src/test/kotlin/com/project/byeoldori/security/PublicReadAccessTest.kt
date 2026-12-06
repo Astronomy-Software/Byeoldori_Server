@@ -64,7 +64,8 @@ class PublicReadAccessTest {
     )
     @Import(
         SecurityConfig::class, JwtAuthenticationFilter::class, RateLimitFilter::class, ClientIpResolver::class,
-        PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class
+        PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class,
+        com.project.byeoldori.common.web.GlobalExceptionHandler::class,
     )
     @org.springframework.data.web.config.EnableSpringDataWebSupport
     class TestApp {
@@ -186,6 +187,27 @@ class PublicReadAccessTest {
         publicGets.forEach { assertThat(status(HttpMethod.GET, it, token)).describedAs(it).isEqualTo(200) }
         verify(postService).detail(ArgumentMatchers.eq(1L), ArgumentMatchers.eq(alice))
         verify(commentService).list(ArgumentMatchers.eq(1L), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt(), ArgumentMatchers.eq(alice))
+    }
+
+    @Test
+    fun `아주 큰 page 는 비로그인 공개 목록에서 500 이 아니라 400 과 공통 오류 본문`() {
+        for (path in listOf(
+            "/community/EDUCATION/posts?page=2147483647&size=50",
+            "/community/FREE/posts?page=-1",
+            "/observationsites?page=2147483647",
+            "/observationsites?page=1001",
+        )) {
+            val res = mvc.perform(request(HttpMethod.GET, path)).andReturn().response
+            assertThat(res.status).describedAs(path).isEqualTo(400)
+            val body = objectMapper.readTree(res.contentAsString)
+            assertThat(body["success"].asBoolean()).describedAs(path).isFalse()
+            assertThat(body["code"].asText()).describedAs(path).isEqualTo("INVALID_INPUT_VALUE")
+            assertThat(body["message"].asText()).describedAs(path).contains("페이지 번호")
+        }
+        // 경계값과 음수(Spring Data 가 0 으로 바꿔 넘김)는 정상
+        assertThat(status(HttpMethod.GET, "/observationsites?page=1000")).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/observationsites?page=-1")).isEqualTo(200)
+        assertThat(status(HttpMethod.GET, "/community/FREE/posts?page=1000")).isEqualTo(200)
     }
 
     @Test
