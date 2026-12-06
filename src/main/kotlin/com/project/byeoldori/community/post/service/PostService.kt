@@ -157,20 +157,25 @@ class PostService(
         user: User? = null
     ): PageResponse<PostSummaryResponse> {
 
-        val postPage = if (keyword.isNullOrBlank()) {
+        // 앞뒤 공백 제거, 50자 초과는 400, 앞의 5단어만 사용(PublicListLimits)
+        val term = PublicListLimits.keyword(keyword)
+        val postPage = if (term == null) {
             postRepo.findVisibleByType(type, pageable)
         } else if (searchBy == PostSearchBy.NICKNAME) {
-            postRepo.findVisibleByTypeAndAuthorNickname(type, keyword.trim(), pageable)
+            // % _ 가 와일드카드로 동작하지 않게 이스케이프한다(쿼리의 escape '!')
+            postRepo.findVisibleByTypeAndAuthorNickname(type, SearchKeyword.escapeLike(term), pageable)
         } else {
             // native query는 ORDER BY를 직접 명시 → Sort 없는 Pageable 전달
             val unsorted = PageRequest.of(pageable.pageNumber, pageable.pageSize)
-            when (val plan = SearchKeyword.plan(keyword)) {
+            when (val plan = SearchKeyword.plan(term)) {
                 is SearchKeyword.FullText ->
                     if (searchBy == PostSearchBy.TITLE) postRepo.searchByTitle(type.name, plan.against, unsorted)
                     else postRepo.searchByContent(type.name, plan.against, unsorted)
                 is SearchKeyword.Like ->
+                    // 본문은 LONGTEXT 라 LIKE '%x%' 가 매번 전체 본문을 훑는다(count 쿼리까지 두 번).
+                    // 한 글자 단어만으로 된 본문 검색은 받지 않고, 제목만 LIKE 로 찾는다.
                     if (searchBy == PostSearchBy.TITLE) postRepo.findVisibleByTypeAndTitleLike(type, plan.pattern, pageable)
-                    else postRepo.findVisibleByTypeAndContentLike(type, plan.pattern, pageable)
+                    else throw InvalidInputException(CONTENT_SEARCH_TOO_SHORT)
                 SearchKeyword.Empty -> Page.empty(pageable)
             }
         }
@@ -553,5 +558,9 @@ class PostService(
                 exposeProfileImage = user != null
             )
         }
+    }
+
+    companion object {
+        internal const val CONTENT_SEARCH_TOO_SHORT = "본문 검색어에는 2글자 이상인 단어가 하나 이상 있어야 합니다."
     }
 }

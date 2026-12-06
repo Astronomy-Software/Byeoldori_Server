@@ -2,6 +2,7 @@ package com.project.byeoldori.observationsites.service
 
 import com.project.byeoldori.calendar.repository.ObservationEventRepository
 import com.project.byeoldori.common.exception.*
+import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.post.repository.CommunityPostRepository
 import com.project.byeoldori.community.post.repository.ReviewPostRepository
 import com.project.byeoldori.observationsites.dto.*
@@ -53,9 +54,10 @@ class ObservationSiteService(
     // 예전에는 2글자 이상이면 MATCH ... AGAINST(FULLTEXT)를 썼지만 observation_site.name 에 FULLTEXT 인덱스가
     // 없어(V1~V3) 운영에서 ER_FT_MATCHING_KEY_NOT_FOUND → 500 이 났다. 관측지는 수십 건이라 LIKE 로 충분하다.
     // Containing 은 Spring Data 가 % _ 를 이스케이프하므로 검색어의 와일드카드가 그대로 글자로 취급된다.
+    // 검색어는 게시글 검색과 같이 50자까지(넘으면 400). 빈 검색어는 예전처럼 전체를 돌려준다.
     @Transactional(readOnly = true)
     fun searchByName(keyword: String): List<ObservationSiteResponseDto> =
-        observationSiteRepository.findByNameContaining(keyword.trim()).map { it.toResponseDto() }
+        observationSiteRepository.findByNameContaining(PublicListLimits.keywordWithinLength(keyword).orEmpty()).map { it.toResponseDto() }
 
     // 상세 정보 조회 메서드
     @Transactional(readOnly = true)

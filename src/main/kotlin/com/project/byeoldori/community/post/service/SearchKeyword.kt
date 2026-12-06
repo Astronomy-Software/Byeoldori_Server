@@ -33,6 +33,7 @@ object SearchKeyword {
         }
     }
 
-    private fun escapeLike(s: String): String =
+    /** LIKE 패턴용 이스케이프(escape '!' 와 함께 쓴다). 닉네임 검색처럼 plan 을 거치지 않는 LIKE 도 이것을 쓴다. */
+    fun escapeLike(s: String): String =
         s.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 }
