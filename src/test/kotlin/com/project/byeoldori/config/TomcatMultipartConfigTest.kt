@@ -114,6 +114,46 @@ class TomcatMultipartConfigTest {
         assertTrue(ours.maxPartHeaderSize * ours.maxPartCount <= default.maxPartHeaderSize * default.maxPartCount)
     }
 
+    @Test
+    fun `파트 헤더가 1024바이트를 넘으면 컨트롤러까지 가지 않고 거부된다`() {
+        // "가" 300자 = 900바이트에 형식·헤더 이름까지 합치면 1024바이트를 넘는다
+        val filename = "가".repeat(300) + ".pptx"
+
+        val response = upload(filename)
+
+        assertTrue(response.statusCode() in 400..599) { "상태 ${response.statusCode()}" }
+        assertTrue(!response.body().startsWith("ac00")) { "컨트롤러가 파일 이름을 받으면 안 된다" }
+    }
+
+    @Test
+    fun `파트가 25개까지는 받고 26개부터는 거부된다`() {
+        assertEquals(200, multipart(parts = 25).statusCode())
+
+        val over = multipart(parts = 26)
+        assertTrue(over.statusCode() in 400..599) { "상태 ${over.statusCode()}" }
+        assertTrue(!over.body().startsWith("66")) { "컨트롤러가 파일 이름을 받으면 안 된다" }
+    }
+
+    @Test
+    fun `업로드 크기 한도는 파일 20MB, 요청 22MB 로 적용된다`() {
+        val element = context.getBean(jakarta.servlet.MultipartConfigElement::class.java)
+        assertEquals(20L * 1024 * 1024, element.maxFileSize)
+        assertEquals(22L * 1024 * 1024, element.maxRequestSize)
+    }
+
+    // file 파트 하나와 짧은 텍스트 필드로 모두 parts 개를 보낸다
+    private fun multipart(parts: Int): HttpResponse<String> {
+        val body = StringBuilder("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.txt\"\r\n" +
+            "Content-Type: text/plain\r\n\r\nx\r\n")
+        repeat(parts - 1) { body.append("--b\r\nContent-Disposition: form-data; name=\"f$it\"\r\n\r\nv\r\n") }
+        body.append("--b--\r\n")
+        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:${server.port}/upload"))
+            .header("Content-Type", "multipart/form-data; boundary=b")
+            .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+            .build()
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
+    }
+
     private fun upload(filename: String): HttpResponse<String> {
         val type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
         val body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n" +
