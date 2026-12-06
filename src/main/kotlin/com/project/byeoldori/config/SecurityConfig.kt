@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.security.JwtAuthenticationFilter
 import com.project.byeoldori.security.PublicReadPaths
+import com.project.byeoldori.security.PublicReadRateLimitFilter
 import com.project.byeoldori.security.RateLimitFilter
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.context.annotation.Bean
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets
 class SecurityConfig(
     private val jwtAuthenticationFilter: JwtAuthenticationFilter,
     private val rateLimitFilter: RateLimitFilter,
+    private val publicReadRateLimitFilter: PublicReadRateLimitFilter,
     private val objectMapper: ObjectMapper,
     @org.springframework.beans.factory.annotation.Value("\${cors.allowed-origins}") private val allowedOrigins: List<String>
 ){
@@ -93,6 +95,8 @@ class SecurityConfig(
             }
             .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter::class.java)
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter::class.java)
+            // 공개 조회 한도는 로그인 판정(currentUser)이 끝난 뒤에 센다
+            .addFilterAfter(publicReadRateLimitFilter, JwtAuthenticationFilter::class.java)
 
         return http.build()
     }
