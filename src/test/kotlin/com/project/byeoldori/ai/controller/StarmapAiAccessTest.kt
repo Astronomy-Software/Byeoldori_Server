@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.reset
+import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration
@@ -133,8 +134,9 @@ class StarmapAiAccessTest {
             .thenThrow(InvalidInputException("질문을 입력해주세요."))
             .thenThrow(AiQuotaExceededException())
             .thenThrow(AiUnavailableException())
+            .thenThrow(AiUnavailableException(StarmapAiService.BUSY_MESSAGE))
 
-        listOf(400 to "질문을 입력해주세요.", 429 to "내일", 503 to "AI 도우미").forEach { (status, text) ->
+        listOf(400 to "질문을 입력해주세요.", 429 to "내일", 503 to "AI 도우미", 503 to "질문이 많아요").forEach { (status, text) ->
             val res = chat("""{"message":"x"}""")
             assertThat(res.status).isEqualTo(status)
             assertThat(objectMapper.readTree(res.contentAsByteArray)["message"].asText()).contains(text)
@@ -142,8 +144,44 @@ class StarmapAiAccessTest {
     }
 
     @Test
-    fun `깨진 JSON 본문은 400`() {
-        assertThat(chat("{not json").status).isEqualTo(400)
+    fun `깨진 JSON 본문은 400 이고 서비스까지 가지 않는다`() {
+        val res = chat("{not json")
+        assertThat(res.status).isEqualTo(400)
+        assertThat(objectMapper.readTree(res.contentAsByteArray)["message"].asText()).isEqualTo("요청 값이 올바르지 않습니다.")
+        assertThat(chat("").status).isEqualTo(400)
+        org.mockito.Mockito.verifyNoInteractions(service)
+    }
+
+    @Test
+    fun `history 의 null 항목은 그대로 서비스에 넘겨 400 으로 거른다`() {
+        val captor = org.mockito.ArgumentCaptor.forClass(StarmapChatRequest::class.java)
+        `when`(service.chat(ArgumentMatchers.eq(7L), anyK<StarmapChatRequest>())).thenReturn(StarmapChatResponse("ok", emptyList(), 1))
+        chat("""{"message":"x","history":[null]}""")
+        verify(service).chat(ArgumentMatchers.eq(7L), captor.capture() ?: StarmapChatRequest())
+        assertThat(captor.value.history).containsExactly(null)
+    }
+
+    @Test
+    fun `16KB 를 넘는 본문은 JSON 으로 읽기 전에 413`() {
+        val big = """{"message":"${"가".repeat(6000)}"}"""   // UTF-8 18KB 정도
+        val res = chat(big)
+        assertThat(res.status).isEqualTo(413)
+        assertThat(objectMapper.readTree(res.contentAsByteArray)["message"].asText()).contains("너무 깁니다")
+        org.mockito.Mockito.verifyNoInteractions(service)
+    }
+
+    @Test
+    fun `Content-Length 없는(청크) 본문도 읽은 바이트로 16KB 를 막는다`() {
+        val controller = StarmapAiController(service, objectMapper)
+        val bytes = ("""{"message":"""" + "a".repeat(StarmapAiController.MAX_BODY_BYTES) + "\"}").toByteArray()
+        val chunked = object : org.springframework.mock.web.MockHttpServletRequest("POST", "/ai/starmap/chat") {
+            override fun getContentLengthLong(): Long = -1
+            override fun getContentLength(): Int = -1
+        }.apply { setContent(bytes) }
+        org.junit.jupiter.api.assertThrows<com.project.byeoldori.common.exception.AiRequestTooLargeException> {
+            controller.chat(chunked, alice)
+        }
+        org.mockito.Mockito.verifyNoInteractions(service)
     }
 
     companion object {

@@ -2,10 +2,14 @@ package com.project.byeoldori.ai.dto
 
 import com.fasterxml.jackson.annotation.JsonInclude
 
-/** POST /ai/starmap/chat 요청. 검증(길이·역할)은 StarmapAiService 가 설정값으로 한다. */
+/**
+ * POST /ai/starmap/chat 요청. 검증(길이·역할·null 항목)은 StarmapAiService 가 설정값으로 한다.
+ * 본문 크기(16KB)는 컨트롤러가 JSON 으로 읽기 전에 막는다.
+ */
 data class StarmapChatRequest(
     val message: String? = null,
-    val history: List<StarmapChatTurn>? = null,
+    // JSON 의 [null] 이 그대로 들어올 수 있으므로 항목도 nullable 로 받아 400 으로 거른다
+    val history: List<StarmapChatTurn?>? = null,
 )
 
 data class StarmapChatTurn(

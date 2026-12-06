@@ -99,6 +99,7 @@ object StarmapStepSanitizer {
             return null
         }
         if (parsed.year !in MIN_YEAR..MAX_YEAR) return null
-        return parsed.toString()
+        // 브라우저 Date 가 늘 읽을 수 있는 UTC 형식(…Z)으로 내보낸다(초 단위 오프셋 등은 JS 표준 형식이 아니다)
+        return parsed.toInstant().toString()
     }
 }

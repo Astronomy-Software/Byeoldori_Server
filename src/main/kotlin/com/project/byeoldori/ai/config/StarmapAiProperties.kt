@@ -5,7 +5,7 @@ import org.springframework.stereotype.Component
 
 /**
  * 별지도 AI 도우미 설정(app.ai.*).
- * API 키는 여기 두지 않는다. 키는 [StarmapAiConfig] 가 app.ai.api-key(= 환경변수 ANTHROPIC_API_KEY)에서
+ * API 키는 여기 두지 않는다. 키는 [StarmapAiConfig] 가 환경변수 ANTHROPIC_API_KEY 에서
  * 직접 읽어 클라이언트를 만들 때만 쓴다. 이 객체가 로그나 actuator 에 찍혀도 키가 새지 않게 하려는 것이다.
  */
 @Component
@@ -26,6 +26,10 @@ class StarmapAiProperties(
     var maxSteps: Int = 12,
     /** Claude 응답 최대 토큰(생각 토큰 포함) */
     var maxTokens: Long = 1500,
-    /** Claude 호출 한 번의 시간 제한(초) */
+    /** Claude 호출 한 번의 전체 시간 상한(초). 재시도는 하지 않는다 */
     var timeoutSeconds: Long = 30,
+    /** 동시에 진행하는 Claude 호출 수 상한. 서블릿 스레드를 AI 호출이 다 차지하지 않게 한다 */
+    var maxConcurrent: Int = 4,
+    /** 호출 자리를 기다리는 최대 시간(ms). 못 얻으면 한도를 쓰지 않고 503 */
+    var acquireWaitMillis: Long = 2000,
 )

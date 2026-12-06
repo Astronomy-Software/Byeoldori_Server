@@ -14,7 +14,7 @@ data class StarmapAiTurn(val role: Role, val text: String) {
     enum class Role { USER, ASSISTANT }
 }
 
-/** 검증·정리를 마친 요청. history 는 user 로 시작하고 같은 역할이 연달아 오지 않는다. */
+/** 검증·정리를 마친 요청. history 는 클라이언트가 보낸 참고용 기록이다(모델에는 user 메시지 안의 인용으로만 간다). */
 data class StarmapAiRequest(
     val message: String,
     val history: List<StarmapAiTurn>,
@@ -26,8 +26,10 @@ data class StarmapAiUsage(
     val outputTokens: Long = 0,
     val cacheReadTokens: Long = 0,
     val cacheWriteTokens: Long = 0,
-    /** 실제로 답한 모델(서버 측 대체 모델로 넘어갔는지 확인용) */
+    /** 응답한 모델 id */
     val servedBy: String? = null,
+    /** API 의 stop_reason 원문(end_turn, refusal, max_tokens …) */
+    val stopReason: String? = null,
 )
 
 sealed interface StarmapAiResult {

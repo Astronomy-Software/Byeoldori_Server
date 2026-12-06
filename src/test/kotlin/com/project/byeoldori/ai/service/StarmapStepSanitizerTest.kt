@@ -39,8 +39,17 @@ class StarmapStepSanitizerTest {
             StarmapStep(type = "highlight-stars", stars = listOf("Betelgeuse", "Rigel"), color = listOf(1.0, 0.3, 0.1, 1.0)),
             StarmapStep(type = "draw-line", from = "Betelgeuse", to = "Rigel", lineColor = listOf(0.3, 0.6, 1.0, 0.9)),
             StarmapStep(type = "toggle-constellation", constellationLines = true, constellationLabels = false),
-            StarmapStep(type = "set-time", time = "2026-12-24T21:00+09:00"),
+            StarmapStep(type = "set-time", time = "2026-12-24T12:00:00Z"),
         )
+    }
+
+    @Test
+    fun `set-time 은 브라우저가 읽는 UTC 형식(Z)으로 바꾼다`() {
+        val result = steps(
+            """[{"type":"set-time","time":"2026-12-24T21:00:00.5+09:00"},{"type":"set-time","time":"2026-12-24T21:00:00+09:00:30"},
+                {"type":"set-time","time":"2026-12-24T12:00:00Z"}]"""
+        )
+        assertThat(result.map { it.time }).containsExactly("2026-12-24T12:00:00.500Z", "2026-12-24T11:59:30Z", "2026-12-24T12:00:00Z")
     }
 
     @Test

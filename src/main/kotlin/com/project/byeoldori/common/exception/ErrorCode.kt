@@ -53,6 +53,7 @@ enum class ErrorCode(
 
     // 413 파일 용량 업로드 초과
     FILE_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "이미지 파일이 너무 큽니다. (최대 10MB)"),
+    AI_REQUEST_TOO_LARGE(HttpStatus.PAYLOAD_TOO_LARGE, "질문과 대화 기록이 너무 깁니다. 대화를 새로 시작해 주세요."),
 
     // 429 Too Many Requests - 사용자별 업로드 쿼터 초과
     UPLOAD_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "업로드 한도를 초과했습니다. 잠시 후 다시 시도해주세요."),
