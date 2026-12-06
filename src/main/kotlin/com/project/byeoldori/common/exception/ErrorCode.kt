@@ -56,6 +56,8 @@ enum class ErrorCode(
 
     // 429 Too Many Requests - 사용자별 업로드 쿼터 초과
     UPLOAD_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "업로드 한도를 초과했습니다. 잠시 후 다시 시도해주세요."),
+    // 별지도 AI 도우미 하루 사용 한도(사용자별·서비스 전체)
+    AI_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "오늘 AI 도우미 사용 한도를 모두 썼습니다. 내일 다시 이용해주세요."),
 
     // 418 I'm a Teapot - 서비스 지역 벗어남 (특수 케이스)
     OUT_OF_SERVICE_AREA(HttpStatus.I_AM_A_TEAPOT, "서비스 지역을 벗어났습니다."),
@@ -65,5 +67,8 @@ enum class ErrorCode(
     EMAIL_SEND_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "이메일 전송에 실패했습니다."),
 
     // 502 Bad Gateway - 외부 서비스(소셜 로그인 제공자 등) 연결 실패·응답 지연
-    EXTERNAL_SERVICE_UNAVAILABLE(HttpStatus.BAD_GATEWAY, "외부 서비스와 통신하지 못했습니다. 잠시 후 다시 시도해주세요.")
+    EXTERNAL_SERVICE_UNAVAILABLE(HttpStatus.BAD_GATEWAY, "외부 서비스와 통신하지 못했습니다. 잠시 후 다시 시도해주세요."),
+
+    // 503 Service Unavailable - 별지도 AI 도우미가 꺼져 있거나 응답하지 못함(외부 오류 원문은 내보내지 않는다)
+    AI_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "AI 도우미를 지금 사용할 수 없습니다. 잠시 후 다시 시도해주세요.")
 }
