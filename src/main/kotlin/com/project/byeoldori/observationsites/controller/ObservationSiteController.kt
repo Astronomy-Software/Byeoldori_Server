@@ -1,5 +1,7 @@
 package com.project.byeoldori.observationsites.controller
 
+import com.fasterxml.jackson.core.type.TypeReference
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.dto.PageResponse
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.*
 class ObservationSiteController(
     private val siteService: ObservationSiteService,
     private val postService: PostService,
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
     @Operation(summary = "관측지 등록", description = "새로운 관측지 정보를 등록합니다. (ADMIN 전용)")
     @PreAuthorize("hasRole('ADMIN')")
@@ -44,12 +47,18 @@ class ObservationSiteController(
         @RequestParam(name = "page", required = false) page: Int?,
     ): PageResponse<ObservationSiteResponseDto> {
         page?.let { PublicListLimits.page(it) }
-        return siteService.getAllSites(sanitize(pageable)).toPageResponse()
+        val safe = sanitize(pageable)
+        // 사용자와 무관한 응답이라 30초 캐시한다. 관측지 등록·수정·삭제와 후기 작성·수정·삭제(평균 점수) 때 비운다
+        val variant = "${safe.pageNumber}:${safe.pageSize}:" + safe.sort.joinToString(",") { "${it.property}.${it.direction}" }
+        return listCache.getOrLoad(PublicListCache.SITES_NS, variant, SITE_PAGE) {
+            siteService.getAllSites(safe).toPageResponse()
+        }
     }
 
     companion object {
         private val SORTABLE = setOf("name", "id")
         private const val MAX_SIZE = 100
+        private val SITE_PAGE = object : TypeReference<PageResponse<ObservationSiteResponseDto>>() {}
 
         // 없는 속성으로 정렬(?sort=foo)하면 PropertyReferenceException 이 캐치올로 가 500 이었다.
         // 허용한 정렬 키만 남기고(없으면 name), size 는 다른 목록 API 처럼 상한을 둔다.

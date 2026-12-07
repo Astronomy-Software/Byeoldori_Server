@@ -1,5 +1,6 @@
 package com.project.byeoldori.community.like.service
 
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.comment.repository.CommentRepository
 import com.project.byeoldori.community.like.dto.LikeToggleResponse
@@ -27,6 +28,7 @@ class LikeService(
     private val notificationService: NotificationService,
     private val redisTemplate: StringRedisTemplate,
     private val eduRepo: EducationPostRepository,
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
     private val logger = LoggerFactory.getLogger(this::class.java)
 
@@ -53,7 +55,7 @@ class LikeService(
     @Transactional
     fun toggleAndCount(postId: Long, user: User): LikeToggleResponse {
         // 부모 게시글 행을 먼저 X 락으로 잡아 다른 사용자와 동시에 눌러도 데드락이 나지 않게 한다
-        postRepository.findByIdForUpdate(postId) ?: throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+        val post = postRepository.findByIdForUpdate(postId) ?: throw NotFoundException(ErrorCode.POST_NOT_FOUND)
         // 남의 작성 중(DRAFT) 교육글에는 좋아요를 누를 수 없다(읽기와 같은 404)
         eduRepo.requireVisibleTo(postId, user)
 
@@ -65,7 +67,11 @@ class LikeService(
         } else {
             likeRepository.insertIgnore(postId, user.id)
         }
-        if (delta != 0) postRepository.addLikeCount(postId, delta.toLong())
+        if (delta != 0) {
+            postRepository.addLikeCount(postId, delta.toLong())
+            // 비로그인 목록 캐시의 좋아요 수(좋아요순 정렬 포함)를 커밋 뒤에 비운다
+            listCache.invalidate(PublicListCache.communityNs(post.type))
+        }
 
         val likeCount: Long = postRepository.findLikeCountById(postId) ?: 0
 

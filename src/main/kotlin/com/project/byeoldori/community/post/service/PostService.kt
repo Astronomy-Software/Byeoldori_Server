@@ -1,5 +1,6 @@
 package com.project.byeoldori.community.post.service
 
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.domain.*
@@ -40,7 +41,16 @@ class PostService(
     private val educationProgramRepository: EducationProgramRepository,
     private val uploadedFiles: UploadedFileService,
     private val viewCounter: PostViewCounter,
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
+    /**
+     * 비로그인 공개 목록 캐시(PublicListCache)를 커밋 뒤에 비운다. 후기는 관측지 목록의 평균 점수에도 들어가 관측지 목록도 비운다.
+     * 조회수·댓글 수는 비우지 않는다(TTL 30초 동안 늦게 보임).
+     */
+    private fun invalidateLists(type: PostType) {
+        listCache.invalidate(PublicListCache.communityNs(type))
+        if (type == PostType.REVIEW) listCache.invalidate(PublicListCache.SITES_NS)
+    }
 
     /**
      * 게시글에 연결하려는 교육 프로그램을 검증한다.
@@ -127,6 +137,7 @@ class PostService(
         req.imageUrls.orEmpty().forEachIndexed { idx, url ->
             imgRepo.save(PostImage(post = post, url = url, sortOrder = idx))
         }
+        invalidateLists(type)
         return post.id!!
     }
 
@@ -341,6 +352,7 @@ class PostService(
             PostType.EDUCATION -> req.education?.let { updateEducationPost(postId, it) }
             PostType.FREE -> { }
         }
+        invalidateLists(p.type)
 
         req.imageUrls?.let { requestedUrls ->
             updatePostImages(p, requestedUrls, user.id)
@@ -392,6 +404,7 @@ class PostService(
 
         if (images.isNotEmpty()) imgRepo.deleteAll(images)
         postRepo.delete(p)
+        invalidateLists(p.type)
 
         // 파일 정리는 글 작성자 기준 — 관리자가 지워도 작성자가 올린 파일만 정리된다
         uploadedFiles.deleteOwnedUnreferencedAfterCommit(urls, p.author.id)
@@ -551,6 +564,8 @@ class PostService(
 
         // 엔티티 필드를 바꾸지 않고(옛 값으로 행 전체를 다시 쓰는 것 방지) 원자적 UPDATE 로 다시 계산한다
         eduRepo.recalculateRating(postId)
+        // 교육글 목록의 점수(averageScore)가 바뀐다
+        invalidateLists(PostType.EDUCATION)
     }
 
     /**

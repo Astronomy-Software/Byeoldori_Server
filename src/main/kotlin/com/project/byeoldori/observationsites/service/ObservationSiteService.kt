@@ -1,6 +1,7 @@
 package com.project.byeoldori.observationsites.service
 
 import com.project.byeoldori.calendar.repository.ObservationEventRepository
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.post.repository.CommunityPostRepository
@@ -20,7 +21,8 @@ class ObservationSiteService(
     private val userSavedSiteRepository: UserSavedSiteRepository,
     private val reviewPostRepository: ReviewPostRepository,
     private val communityPostRepository: CommunityPostRepository,
-    private val observationEventRepository: ObservationEventRepository
+    private val observationEventRepository: ObservationEventRepository,
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
 
     // 관측지 등록
@@ -28,7 +30,9 @@ class ObservationSiteService(
         if (observationSiteRepository.existsByName(dto.name)) {
             throw ConflictException(ErrorCode.SITE_NAME_ALREADY_EXISTS)
         }
-        return observationSiteRepository.save(dto.toEntity()).toResponseDto()
+        val saved = observationSiteRepository.save(dto.toEntity()).toResponseDto()
+        listCache.invalidate(PublicListCache.SITES_NS)
+        return saved
     }
 
     // 모든 관측지 조회 (페이지네이션)
@@ -89,6 +93,7 @@ class ObservationSiteService(
             throw ConflictException(ErrorCode.SITE_NAME_ALREADY_EXISTS)
         }
         val updated = found.copy(name = dto.name, latitude = dto.latitude, longitude = dto.longitude)
+        listCache.invalidate(PublicListCache.SITES_NS)
         return observationSiteRepository.save(updated).toResponseDto()
     }
 
@@ -102,5 +107,6 @@ class ObservationSiteService(
         reviewPostRepository.detachObservationSite(id, site.name)
         observationEventRepository.detachObservationSite(id)
         observationSiteRepository.deleteById(id)
+        listCache.invalidate(PublicListCache.SITES_NS)
     }
 }
