@@ -133,22 +133,19 @@ class PostService(
     @Transactional(readOnly = true)
     fun getRecentReviews(user: User? = null): List<PostSummaryResponse> {
         val pageable = PageRequest.of(0, homeItemCount, Sort.by(Sort.Direction.DESC, "createdAt"))
-        val posts = postRepo.findAllByType(PostType.REVIEW, pageable)
-        return mapToSummaryResponse(posts.content, user)
+        return mapToSummaryResponse(postRepo.findTopVisibleByType(PostType.REVIEW, pageable), user)
     }
 
     @Transactional(readOnly = true)
     fun getNewEducations(user: User? = null): List<PostSummaryResponse> {
         val pageable = PageRequest.of(0, homeItemCount, Sort.by(Sort.Direction.DESC, "createdAt"))
-        val posts = postRepo.findVisibleByType(PostType.EDUCATION, pageable)
-        return mapToSummaryResponse(posts.content, user)
+        return mapToSummaryResponse(postRepo.findTopVisibleByType(PostType.EDUCATION, pageable), user)
     }
 
     @Transactional(readOnly = true)
     fun getPopularFreePosts(user: User? = null): List<PostSummaryResponse> {
         val pageable = PageRequest.of(0, homeItemCount, Sort.by(Sort.Direction.DESC, "viewCount"))
-        val posts = postRepo.findAllByType(PostType.FREE, pageable)
-        return mapToSummaryResponse(posts.content, user)
+        return mapToSummaryResponse(postRepo.findTopVisibleByType(PostType.FREE, pageable), user)
     }
 
     @Transactional(readOnly = true)
@@ -172,9 +169,14 @@ class PostService(
             // native query는 ORDER BY를 직접 명시 → Sort 없는 Pageable 전달
             val unsorted = PageRequest.of(pageable.pageNumber, pageable.pageSize)
             when (val plan = SearchKeyword.plan(term)) {
-                is SearchKeyword.FullText ->
-                    if (searchBy == PostSearchBy.TITLE) postRepo.searchByTitle(type.name, plan.against, unsorted)
+                is SearchKeyword.FullText -> {
+                    // native 검색은 글 id 만 고르고(본문을 읽지 않음), 요약 행은 JPQL 로 읽어 검색 순서(created_at desc)대로 맞춘다
+                    val idPage = if (searchBy == PostSearchBy.TITLE) postRepo.searchByTitle(type.name, plan.against, unsorted)
                     else postRepo.searchByContent(type.name, plan.against, unsorted)
+                    val rows = if (idPage.content.isEmpty()) emptyMap() else postRepo.findRowsByIds(idPage.content).associateBy { it.id }
+                    // id 를 고른 뒤 행을 읽기 전에 지워진 글은 빠진다(이 페이지만 한 건 적게 보일 뿐 totalElements 는 검색 시점 값)
+                    PageImpl(idPage.content.mapNotNull { rows[it] }, idPage.pageable, idPage.totalElements)
+                }
                 is SearchKeyword.Like ->
                     // 본문은 LONGTEXT 라 LIKE '%x%' 가 매번 전체 본문을 훑는다(count 쿼리까지 두 번).
                     // 한 글자 단어만으로 된 본문 검색은 받지 않고, 제목만 LIKE 로 찾는다.
@@ -224,7 +226,7 @@ class PostService(
         val publishedEdu: Set<Long> = if (type == PostType.EDUCATION) {
             eduRepo.findAllById(ids).filter { it.status == EducationStatus.PUBLISHED }.mapNotNull { it.id }.toSet()
         } else emptySet()
-        val posts = postRepo.findAllById(ids)
+        val posts = postRepo.findRowsByIds(ids)
             .filter { it.type == type }
             .filter { type != PostType.EDUCATION || it.id in publishedEdu }
             .sortedByDescending { it.createdAt }
@@ -500,19 +502,17 @@ class PostService(
         return likeRepository.findLikedPostIds(user.id, postIds).toSet()
     }
 
-    private fun CommunityPost.toSummaryResponse(
+    private fun PostListRow.toSummaryResponse(
+        summary: String?,
         observationSiteId: Long? = null,
         liked: Boolean = false,
         score: Double? = 0.0,
         thumbnailUrl: String? = null,
         exposeProfileImage: Boolean = true
     ): PostSummaryResponse {
-        // 웹 본문은 Lexical JSON 이라 텍스트 노드만 모아 평문 요약을 만든다(실패하면 원문 앞부분)
-        val summary = if (this.type == PostType.FREE) LexicalPlainText.summarize(this.content, 30) else null
-
         return PostSummaryResponse(
-            id = this.id!!, type = this.type, title = this.title, authorId = this.author.id, authorNickname = this.author.nickname,
-            authorProfileImageUrl = if (exposeProfileImage) this.author.profileImageUrl else null,
+            id = this.id, type = this.type, title = this.title, authorId = this.authorId, authorNickname = this.authorNickname,
+            authorProfileImageUrl = if (exposeProfileImage) this.authorProfileImageUrl else null,
             observationSiteId = observationSiteId, contentSummary = summary, viewCount = this.viewCount, likeCount = this.likeCount,
             commentCount = this.commentCount, createdAt = this.createdAt, liked = liked, score = score, thumbnailUrl = thumbnailUrl
         )
@@ -553,10 +553,31 @@ class PostService(
         eduRepo.recalculateRating(postId)
     }
 
-    private fun mapToSummaryResponse(posts: List<CommunityPost>, user: User?): List<PostSummaryResponse> {
+    /**
+     * 자유글 목록 요약(앞 SUMMARY_LENGTH 자). 웹 본문은 Lexical JSON 이라 텍스트 노드만 모아 평문 요약을 만든다(실패하면 원문 앞부분).
+     * 목록 쿼리는 본문 앞부분(PostListRow.contentHead)만 읽으므로 그것으로 요약을 만들고, 앞부분만으로는 본문 전체로 만든
+     * 요약과 같다고 보장할 수 없는 글(서식 노드가 많고 글자가 적은 긴 JSON 등)만 본문 전체를 한 번에 읽어 만든다.
+     * 결과는 예전처럼 본문 전체로 summarize 한 값과 같다.
+     */
+    private fun freeSummaries(posts: List<PostListRow>): Map<Long, String> {
+        val result = HashMap<Long, String>()
+        val needFull = mutableListOf<Long>()
+        posts.filter { it.type == PostType.FREE }.forEach { row ->
+            val head = row.contentHead ?: ""
+            val s = LexicalPlainText.summarizeHead(head, row.contentHeadMaybeTruncated, SUMMARY_LENGTH)
+            if (s != null) result[row.id] = s else needFull += row.id
+        }
+        if (needFull.isNotEmpty()) {
+            postRepo.findContentsByIds(needFull).forEach { result[it.id] = LexicalPlainText.summarize(it.content, SUMMARY_LENGTH) }
+        }
+        return result
+    }
+
+    private fun mapToSummaryResponse(posts: List<PostListRow>, user: User?): List<PostSummaryResponse> {
         if (posts.isEmpty()) return emptyList()
 
-        val postIds = posts.mapNotNull { it.id }
+        val postIds = posts.map { it.id }
+        val summaries = freeSummaries(posts)
         val likedPostIds = likedSet(user, postIds)
 
         val hasReview = posts.any { it.type == PostType.REVIEW }
@@ -582,16 +603,19 @@ class PostService(
 
         return posts.map { post ->
             post.toSummaryResponse(
+                summary = summaries[post.id],
                 observationSiteId = observationSiteIdMap[post.id],
                 liked = likedPostIds.contains(post.id),
                 score = scoresMap[post.id] ?: 0.0,
-                thumbnailUrl = thumbnailsMap[post.id!!],
+                thumbnailUrl = thumbnailsMap[post.id],
                 exposeProfileImage = user != null
             )
         }
     }
 
     companion object {
+        // 자유글 목록 요약 글자 수
+        internal const val SUMMARY_LENGTH = 30
         internal const val CONTENT_SEARCH_TOO_SHORT = "본문 검색어에는 2글자 이상인 단어가 하나 이상 있어야 합니다."
     }
 }

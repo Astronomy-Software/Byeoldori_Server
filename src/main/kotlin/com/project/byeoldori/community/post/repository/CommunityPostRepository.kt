@@ -4,7 +4,6 @@ import com.project.byeoldori.community.common.domain.PostType
 import com.project.byeoldori.community.post.domain.CommunityPost
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.Pageable
-import org.springframework.data.jpa.repository.EntityGraph
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
@@ -12,61 +11,75 @@ import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 import jakarta.persistence.LockModeType
 
+private const val VISIBLE =
+    "(p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))"
+
+private const val NATIVE_VISIBLE =
+    "(type <> 'EDUCATION' OR EXISTS (SELECT 1 FROM education_post e WHERE e.post_id = community.id AND e.status = 'PUBLISHED'))"
+
 interface CommunityPostRepository : JpaRepository<CommunityPost, Long> {
-    // 목록 렌더링 시 author 접근으로 인한 N+1 제거 (author를 함께 로드)
-    @EntityGraph(attributePaths = ["author"])
-    fun findAllByType(type: PostType, pageable: Pageable): Page<CommunityPost>
+    // 목록·홈·검색은 PostListRow(글 행 값 + 작성자 id·닉네임·프로필, 자유글만 본문 앞부분)만 읽는다.
+    // 본문 LONGTEXT 전체와 User 엔티티(권한 포함)를 읽지 않는다. 정렬(Pageable 의 Sort)은 첫 별칭 p 기준으로 붙는다.
 
     // 공개 목록용 — 교육 게시글은 발행(PUBLISHED)된 것만. 작성 중(DRAFT)은 작성자 외에 보이면 안 된다.
-    @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p where p.type = :type and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))",
-        countQuery = "select count(p) from CommunityPost p where p.type = :type and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))"
+        value = PostListRow.SELECT + "where p.type = :type and " + VISIBLE,
+        countQuery = "select count(p) from CommunityPost p where p.type = :type and " + VISIBLE
     )
-    fun findVisibleByType(@Param("type") type: PostType, pageable: Pageable): Page<CommunityPost>
+    fun findVisibleByType(@Param("type") type: PostType, pageable: Pageable): Page<PostListRow>
 
-    // FULLTEXT 검색 (MATCH-AGAINST, Boolean Mode) — native query는 Sort 미지원, ORDER BY 직접 명시
+    // 홈 화면용 — 같은 조건이지만 전체 개수는 쓰지 않으므로 count 쿼리를 내지 않는다(List 반환)
+    @Query(PostListRow.SELECT + "where p.type = :type and " + VISIBLE)
+    fun findTopVisibleByType(@Param("type") type: PostType, pageable: Pageable): List<PostListRow>
+
+    // FULLTEXT 검색 (MATCH-AGAINST, Boolean Mode) — native query는 Sort 미지원, ORDER BY 직접 명시.
+    // 글 id 만 고르고(본문을 읽지 않음) 요약 행은 findRowsByIds 로 읽는다
     @Query(
-        value = "SELECT * FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND (type <> 'EDUCATION' OR EXISTS (SELECT 1 FROM education_post e WHERE e.post_id = community.id AND e.status = 'PUBLISHED')) ORDER BY created_at DESC",
-        countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND (type <> 'EDUCATION' OR EXISTS (SELECT 1 FROM education_post e WHERE e.post_id = community.id AND e.status = 'PUBLISHED'))",
+        value = "SELECT id FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC",
+        countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE,
         nativeQuery = true
     )
-    fun searchByTitle(@Param("type") type: String, @Param("keyword") keyword: String, pageable: Pageable): Page<CommunityPost>
+    fun searchByTitle(@Param("type") type: String, @Param("keyword") keyword: String, pageable: Pageable): Page<Long>
 
     @Query(
-        value = "SELECT * FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND (type <> 'EDUCATION' OR EXISTS (SELECT 1 FROM education_post e WHERE e.post_id = community.id AND e.status = 'PUBLISHED')) ORDER BY created_at DESC",
-        countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND (type <> 'EDUCATION' OR EXISTS (SELECT 1 FROM education_post e WHERE e.post_id = community.id AND e.status = 'PUBLISHED'))",
+        value = "SELECT id FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC",
+        countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE,
         nativeQuery = true
     )
-    fun searchByContent(@Param("type") type: String, @Param("keyword") keyword: String, pageable: Pageable): Page<CommunityPost>
+    fun searchByContent(@Param("type") type: String, @Param("keyword") keyword: String, pageable: Pageable): Page<Long>
+
+    // 검색 결과·천체 태그 글처럼 id 로 고른 글의 요약 행. 순서는 보장하지 않는다(호출자가 맞춘다)
+    @Query(PostListRow.SELECT + "where p.id in :ids")
+    fun findRowsByIds(@Param("ids") ids: Collection<Long>): List<PostListRow>
+
+    // 본문 앞부분만으로 요약을 확정하지 못한 자유글의 본문 전체(LexicalPlainText.summarizeHead 가 null 인 드문 경우)
+    @Query("select p.id as id, p.content as content from CommunityPost p where p.id in :ids")
+    fun findContentsByIds(@Param("ids") ids: Collection<Long>): List<PostContentView>
 
     // 한 글자 검색어용 LIKE 대체(ngram FULLTEXT 는 2글자 미만을 못 찾음). pattern 은 SearchKeyword 가 이스케이프한 값.
     // 본문(LONGTEXT) LIKE 는 매번 전체 본문을 훑어서 두지 않는다 — 한 글자 본문 검색은 서비스에서 400
-    @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p where p.type = :type and p.title like concat('%', :pattern, '%') escape '!' and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))",
-        countQuery = "select count(p) from CommunityPost p where p.type = :type and p.title like concat('%', :pattern, '%') escape '!' and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))"
+        value = PostListRow.SELECT + "where p.type = :type and p.title like concat('%', :pattern, '%') escape '!' and " + VISIBLE,
+        countQuery = "select count(p) from CommunityPost p where p.type = :type and p.title like concat('%', :pattern, '%') escape '!' and " + VISIBLE
     )
-    fun findVisibleByTypeAndTitleLike(@Param("type") type: PostType, @Param("pattern") pattern: String, pageable: Pageable): Page<CommunityPost>
+    fun findVisibleByTypeAndTitleLike(@Param("type") type: PostType, @Param("pattern") pattern: String, pageable: Pageable): Page<PostListRow>
 
     // 닉네임 검색은 FULLTEXT 부적합 (짧은 값) → LIKE. nickname 은 SearchKeyword.escapeLike 로 이스케이프한 값
-    @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p where p.type = :type and p.author.nickname like concat('%', :nickname, '%') escape '!' and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))",
-        countQuery = "select count(p) from CommunityPost p where p.type = :type and p.author.nickname like concat('%', :nickname, '%') escape '!' and (p.type <> com.project.byeoldori.community.common.domain.PostType.EDUCATION or exists (select 1 from EducationPost e where e.post = p and e.status = com.project.byeoldori.community.common.domain.EducationStatus.PUBLISHED))"
+        value = PostListRow.SELECT + "where p.type = :type and a.nickname like concat('%', :nickname, '%') escape '!' and " + VISIBLE,
+        countQuery = "select count(p) from CommunityPost p where p.type = :type and p.author.nickname like concat('%', :nickname, '%') escape '!' and " + VISIBLE
     )
-    fun findVisibleByTypeAndAuthorNickname(@Param("type") type: PostType, @Param("nickname") nickname: String, pageable: Pageable): Page<CommunityPost>
+    fun findVisibleByTypeAndAuthorNickname(@Param("type") type: PostType, @Param("nickname") nickname: String, pageable: Pageable): Page<PostListRow>
 
     // 관측지 상세의 후기 목록. review_post.observation_site_id 는 FK 인덱스가 있어 추가 인덱스는 두지 않는다.
     // exists 대신 내부 조인으로 써서 옵티마이저가 그 관측지의 후기(review_post)부터 좁혀 읽을 수 있게 한다
     // (review_post 의 PK 가 post_id 라 글 하나에 최대 한 행이어서 결과가 중복되지 않는다).
     // count 도 review_post 를 기준으로 센다. 정렬(Pageable 의 Sort)은 첫 별칭 p 기준으로 붙는다
-    @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p join ReviewPost r on r.post = p where r.observationSite.id = :siteId and p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW",
+        value = PostListRow.SELECT + "join ReviewPost r on r.post = p where r.observationSite.id = :siteId and p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW",
         countQuery = "select count(r) from ReviewPost r where r.observationSite.id = :siteId and r.post.type = com.project.byeoldori.community.common.domain.PostType.REVIEW"
     )
-    fun findReviewsBySiteId(@Param("siteId") siteId: Long, pageable: Pageable): Page<CommunityPost>
+    fun findReviewsBySiteId(@Param("siteId") siteId: Long, pageable: Pageable): Page<PostListRow>
 
     @Query("SELECT SUM(p.likeCount) FROM ReviewPost r JOIN r.post p WHERE r.observationSite.id = :siteId")
     fun sumLikesBySiteId(@Param("siteId") siteId: Long): Long?

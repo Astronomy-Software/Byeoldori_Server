@@ -73,8 +73,11 @@ class PublicReadPrivacyTest {
 
     @Test
     fun `글 목록 요약 - 비로그인은 프로필 사진이 null, 로그인은 유지`() {
-        val p = free()
-        `when`(postRepo.findAllByType(eqK(PostType.REVIEW), anyPageable())).thenReturn(PageImpl(listOf(p)))
+        val p = PostListRow(
+            id = 10, type = PostType.FREE, title = "글", authorId = 1, authorNickname = "작성자", authorProfileImageUrl = photo,
+            viewCount = 0, likeCount = 0, commentCount = 0, createdAt = null, contentHead = "본문",
+        )
+        `when`(postRepo.findTopVisibleByType(eqK(PostType.REVIEW), anyPageable())).thenReturn(listOf(p))
         `when`(imgRepo.findByPostIdInOrderByPostIdAscSortOrderAsc(listOf(10L))).thenReturn(emptyList())
 
         assertThat(postService.getRecentReviews(null).single().authorProfileImageUrl).isNull()
