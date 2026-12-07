@@ -82,6 +82,8 @@ class UserServiceTokenTest {
 
     @BeforeEach
     fun setUp() {
+        // 로그인 시각 갱신은 확인한 비밀번호 해시가 그대로일 때만 1(UserRepository.updateLastLoginAt)
+        `when`(userRepository.updateLastLoginAt(anyLong(), any(java.time.LocalDateTime::class.java) ?: java.time.LocalDateTime.MIN, anyString())).thenReturn(1)
         `when`(userRepository.findByEmail("star@gmail.com")).thenReturn(Optional.of(me))
         `when`(passwordEncoder.matches("pw", "hash")).thenReturn(true)
         `when`(currentUserResolver.getUser()).thenReturn(me)

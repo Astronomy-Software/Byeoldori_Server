@@ -8,6 +8,7 @@ import com.project.byeoldori.community.post.repository.EducationPostRepository
 import com.project.byeoldori.education.program.domain.EducationProgram
 import com.project.byeoldori.education.program.domain.ProgramStatus
 import com.project.byeoldori.education.program.repository.EducationProgramRepository
+import com.project.byeoldori.education.program.service.initializeMissingVersion
 import com.project.byeoldori.star.entity.ContentType
 import com.project.byeoldori.star.repository.ContentTargetRepository
 import org.bson.Document
@@ -17,6 +18,7 @@ import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.core.annotation.Order
+import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
@@ -51,6 +53,7 @@ class LegacyEducationMigration(
     private val objectMapper: ObjectMapper,
     @Value("\${storage.local.base-dir}") private val baseDir: String,
     @Value("\${storage.public-base-url}") private val publicBaseUrl: String,
+    private val mongoTemplate: MongoTemplate,
 ) : ApplicationRunner {
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -184,6 +187,8 @@ class LegacyEducationMigration(
             if (json.contains("byeoldori.duckdns.org")) {
                 @Suppress("UNCHECKED_CAST")
                 p.steps = (Document.parse(json.replace(OLD_HOST, newHost))["s"] as List<Document>)
+                // version 이 없는 예전 문서를 그대로 save 하면 insert(_id 중복)로 실패하므로 고치는 경로와 같이 먼저 채운다
+                initializeMissingVersion(mongoTemplate, p)
                 programRepo.save(p)
                 programs++
             }

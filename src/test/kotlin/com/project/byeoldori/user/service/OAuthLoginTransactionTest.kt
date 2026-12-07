@@ -81,6 +81,8 @@ class OAuthLoginTransactionTest {
 
     @BeforeEach
     fun setUp() {
+        // 로그인 시각 갱신은 확인한 비밀번호 해시가 그대로일 때만 1(UserRepository.updateLastLoginAt)
+        `when`(userRepository.updateLastLoginAt(org.mockito.ArgumentMatchers.anyLong(), any(java.time.LocalDateTime::class.java) ?: java.time.LocalDateTime.MIN, anyString())).thenReturn(1)
         `when`(userRepository.findByEmail(anyString())).thenReturn(Optional.empty())
         `when`(userRepository.save(any(User::class.java))).thenAnswer { savedInTx += tx.active; it.getArgument(0) }
         `when`(refreshTokenRepo.save(any(RefreshToken::class.java))).thenAnswer { savedInTx += tx.active; it.getArgument(0) }

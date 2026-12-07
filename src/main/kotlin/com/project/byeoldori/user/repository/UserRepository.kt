@@ -25,12 +25,22 @@ interface UserRepository : JpaRepository<User, Long> {
     fun findByProviderAndProviderId(provider: String, providerId: String): User?
 
     /**
-     * 로그인 시각만 바꾼다. 엔티티를 고쳐 flush 하면 로그인 중(bcrypt 확인 약 100ms) 다른 기기에서 커밋된
-     * 비밀번호 재설정·탈퇴와 겹칠 수 있어 이 컬럼 하나만 UPDATE 한다(version 은 올리지 않아 다른 변경과 충돌하지 않음).
+     * 로그인 시각만 바꾼다. 로그인이 읽은 비밀번호 해시가 지금도 그대로이고 탈퇴하지 않았을 때만 바꾸며, 0 이면 호출부가 로그인을 거부한다.
+     * 로그인 중(bcrypt 확인 약 100ms) 다른 기기에서 비밀번호 재설정·탈퇴가 커밋되면 0 이 되고, 아직 커밋 전이면 이 UPDATE 가
+     * 행 잠금을 기다렸다가 바뀐 값을 보고 0 이 된다. 이 UPDATE 가 먼저 잠그면 재설정은 이 로그인이 끝난 뒤에 커밋되고
+     * 그때 이 로그인의 세션까지 지운다.
+     * 엔티티를 고치지 않으므로 다른 컬럼을 덮어쓰지 않고, version 도 올리지 않는다.
      */
     @Modifying
-    @Query("update User u set u.lastLoginAt = :now where u.id = :id")
-    fun updateLastLoginAt(@Param("id") id: Long, @Param("now") now: LocalDateTime): Int
+    @Query(
+        "update User u set u.lastLoginAt = :now " +
+            "where u.id = :id and u.passwordHash = :expectedHash and u.deletedAt is null"
+    )
+    fun updateLastLoginAt(
+        @Param("id") id: Long,
+        @Param("now") now: LocalDateTime,
+        @Param("expectedHash") expectedHash: String,
+    ): Int
 
     /**
      * 버려진 미인증 가입을 새 가입 정보로 덮어쓴다. 읽을 때의 비밀번호 해시가 그대로이고 여전히 '버려진 가입' 상태일 때만 바꾼다(조건부 UPDATE).

@@ -1,6 +1,13 @@
 package com.project.byeoldori.user.service
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.project.byeoldori.common.exception.InvalidInputException
+import com.project.byeoldori.user.dto.SignupRequestDto
+import com.project.byeoldori.user.entity.EmailVerificationToken
+import org.slf4j.LoggerFactory
 import com.project.byeoldori.community.common.service.StorageService
 import com.project.byeoldori.security.CurrentUserResolver
 import com.project.byeoldori.security.JwtUtil
@@ -39,6 +46,8 @@ class PasswordResetConcurrencyTest {
     private val resetTokenRepo = mock(PasswordResetTokenRepository::class.java)
     private val passwordEncoder = mock(PasswordEncoder::class.java)
     private val emailService = mock(EmailService::class.java)
+    // 메일 스레드 대신 작업을 모아 두고 테스트가 직접 실행한다
+    private val mailTasks = ArrayDeque<Runnable>()
 
     private val service = UserService(
         publicBaseUrl = "http://localhost:8080/files",
@@ -58,6 +67,7 @@ class PasswordResetConcurrencyTest {
         accountDataPurgeService = mock(AccountDataPurgeService::class.java),
         oauthWebClient = mock(WebClient::class.java),
         transactionManager = NoopTransactionManager(),
+        mailDispatcher = MailDispatcher { mailTasks += it },
     )
 
     private val user = User(id = 7, email = "star@gmail.com", passwordHash = "oldHash", name = "홍길동", phone = "01012345678")
@@ -90,7 +100,12 @@ class PasswordResetConcurrencyTest {
             service.resetPasswordByIdentity(dto)
             verify(emailService, never()).sendPasswordResetLink(anyString(), anyString(), anyString())
 
+            // 커밋 콜백은 발송 작업을 메일 스레드에 넘기기만 한다(콜백 안에서 SMTP 를 기다리면 커넥션을 쥔 채다)
             TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCommit() }
+            verify(emailService, never()).sendPasswordResetLink(anyString(), anyString(), anyString())
+            assertThat(mailTasks).hasSize(1)
+
+            mailTasks.removeFirst().run()   // 메일 스레드에서 실행
             verify(emailService).sendPasswordResetLink(eq("star@gmail.com") ?: "", eq("홍길동") ?: "", anyString())
         } finally {
             TransactionSynchronizationManager.clearSynchronization()
@@ -104,6 +119,67 @@ class PasswordResetConcurrencyTest {
             TransactionSynchronizationManager.getSynchronizations()
                 .forEach { it.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK) }
             verify(emailService, never()).sendPasswordResetLink(eq("other@gmail.com") ?: "", anyString(), anyString())
+            assertThat(mailTasks).isEmpty()
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization()
+        }
+    }
+
+    @Test
+    fun `메일 발송 실패는 응답에 영향을 주지 않고 받는 주소 없이 WARN 으로만 남긴다`() {
+        val logger = LoggerFactory.getLogger(MailDispatcher::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            MailDispatcher { it.run() }.sendAfterCommit("비밀번호 재설정") {
+                throw IllegalStateException("550 mailbox unavailable: star@gmail.com")
+            }
+        } finally {
+            logger.detachAppender(appender)
+        }
+        assertThat(appender.list).hasSize(1)
+        assertThat(appender.list[0].level).isEqualTo(Level.WARN)
+        assertThat(appender.list[0].formattedMessage).contains("비밀번호 재설정").doesNotContain("star@gmail.com")
+        assertThat(appender.list[0].throwableProxy).isNull()
+    }
+
+    @Test
+    fun `가입 인증 메일도 커밋된 뒤 메일 스레드에서 보낸다`() {
+        val emailTokens = mock(EmailVerificationTokenRepository::class.java)
+        val signupService = UserService(
+            publicBaseUrl = "http://localhost:8080/files",
+            googleClientId = "g", googleClientSecret = "g",
+            kakaoClientId = "k", kakaoClientSecret = "k",
+            naverClientId = "n", naverClientSecret = "n",
+            currentUserResolver = mock(CurrentUserResolver::class.java),
+            storage = mock(StorageService::class.java),
+            userRepository = userRepository,
+            emailTokenRepo = emailTokens,
+            refreshTokenRepo = refreshTokenRepo,
+            passwordEncoder = passwordEncoder,
+            jwt = mock(JwtUtil::class.java),
+            emailService = emailService,
+            cachedUserLookupService = mock(CachedUserLookupService::class.java),
+            passwordResetTokenRepo = resetTokenRepo,
+            accountDataPurgeService = mock(AccountDataPurgeService::class.java),
+            oauthWebClient = mock(WebClient::class.java),
+            transactionManager = NoopTransactionManager(),
+            mailDispatcher = MailDispatcher { mailTasks += it },
+        )
+        `when`(userRepository.findByEmail("new@gmail.com")).thenReturn(Optional.empty())
+        `when`(userRepository.save(any(User::class.java))).thenAnswer { it.arguments[0] }
+        `when`(passwordEncoder.encode(anyString())).thenReturn("h")
+        `when`(emailTokens.save(any(EmailVerificationToken::class.java))).thenAnswer { it.arguments[0] }
+
+        TransactionSynchronizationManager.initSynchronization()
+        try {
+            signupService.signup(
+                SignupRequestDto(email = "new@gmail.com", password = "newPass1!", passwordConfirm = "newPass1!", name = "새사람", phone = "01011112222")
+            )
+            TransactionSynchronizationManager.getSynchronizations().forEach { it.afterCommit() }
+            verify(emailService, never()).sendEmailVerification(anyString(), anyString())
+            mailTasks.removeFirst().run()
+            verify(emailService).sendEmailVerification(eq("new@gmail.com") ?: "", anyString())
         } finally {
             TransactionSynchronizationManager.clearSynchronization()
         }

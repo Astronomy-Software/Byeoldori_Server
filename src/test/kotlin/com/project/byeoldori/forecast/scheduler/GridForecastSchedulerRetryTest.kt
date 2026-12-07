@@ -10,6 +10,12 @@ import com.project.byeoldori.forecast.service.UltraGridForecastService
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.times
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.`when`
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import reactor.core.publisher.Mono
 import reactor.test.scheduler.VirtualTimeScheduler
 import java.io.File
@@ -65,6 +71,39 @@ class GridForecastSchedulerRetryTest {
         vts.advanceTimeBy(Duration.ofHours(1))
 
         assertThat(calls).isEqualTo(1)
+    }
+
+    @Test
+    fun `중기 수집은 한 번에 하나만 돈다(수집 중 들어온 cron·기동 보충은 건너뛰고, 끝나면 다시 받을 수 있다)`() {
+        val mid = mock(MidCombinedForecastService::class.java)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        `when`(mid.fetchAndSaveFromApi()).thenAnswer {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)   // 기상청 응답을 기다리는 중
+            }
+            "ok"
+        }
+        val s = GridForecastScheduler(
+            mock(UltraGridForecastService::class.java), mock(ShortGridForecastService::class.java),
+            mock(LiveGridForecastService::class.java), RetryProperties(delay = 60, attempts = 3),
+            mock(MidForecastService::class.java), mock(MidTempForecastService::class.java), mid,
+        ).apply { retryScheduler = VirtualTimeScheduler.create() }
+
+        val first = Thread { s.collectMidCombinedDirect() }.apply { start() }
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue()
+
+        s.collectMidCombinedDirect()            // 정기 cron
+        s.collectMidCombinedDirect()            // 기동 보충
+        assertThat(calls.get()).isEqualTo(1)
+
+        release.countDown()
+        first.join(5_000)
+        s.collectMidCombinedDirect()            // 앞 수집이 끝났으면 다시 받는다
+        assertThat(calls.get()).isEqualTo(2)
+        verify(mid, times(2)).fetchAndSaveFromApi()
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.project.byeoldori.user.service
 
+import com.project.byeoldori.common.exception.InvalidInputException
 import com.project.byeoldori.community.common.service.StorageService
 import com.project.byeoldori.security.CurrentUserResolver
 import com.project.byeoldori.security.JwtUtil
@@ -97,20 +98,50 @@ class UserConcurrentUpdateTest @Autowired constructor(
     }
 
     @Test
-    fun `로그인이 비밀번호를 확인하는 사이 재설정이 커밋돼도 로그인이 옛 해시를 되살리지 않는다`() {
+    fun `로그인이 비밀번호를 확인하는 사이 재설정이 커밋되면 로그인은 실패하고 세션을 만들지 않으며 새 해시가 남는다`() {
         val u = newUser("login-race@test.com")
-        // bcrypt 확인(약 100ms) 도중 다른 기기의 재설정이 커밋된다
+        // bcrypt 확인(약 100ms) 도중 다른 기기의 재설정이 커밋된다 → 옛 비밀번호로 새 세션이 생기면 안 된다
         `when`(passwordEncoder.matches(anyString(), anyString())).thenAnswer {
             commitPasswordResetElsewhere(u.id)
             true
         }
 
-        val res = tx.execute { service.login(LoginRequestDto(email = "login-race@test.com", password = "pw")) }!!
-        assertThat(res.accessToken).isNotBlank()
+        assertThatThrownBy { tx.execute { service.login(LoginRequestDto(email = "login-race@test.com", password = "pw")) } }
+            .isInstanceOf(InvalidInputException::class.java)
+            .hasMessage("이메일 또는 비밀번호가 올바르지 않습니다.")   // 틀린 비밀번호와 같은 응답
 
         val saved = users.findById(u.id).get()
         assertThat(saved.passwordHash).isEqualTo("resetHash")
+        assertThat(saved.lastLoginAt).isNull()
+        assertThat(refreshTokens.findIdsByUserIdNewestFirst(u.id)).isEmpty()
+    }
+
+    @Test
+    fun `그사이 탈퇴가 커밋돼도 로그인은 실패한다`() {
+        val u = newUser("login-deleted@test.com")
+        `when`(passwordEncoder.matches(anyString(), anyString())).thenAnswer {
+            newTx.executeWithoutResult { users.findById(u.id).get().deletedAt = LocalDateTime.now() }
+            true
+        }
+
+        assertThatThrownBy { tx.execute { service.login(LoginRequestDto(email = "login-deleted@test.com", password = "pw")) } }
+            .isInstanceOf(InvalidInputException::class.java)
+        assertThat(refreshTokens.findIdsByUserIdNewestFirst(u.id)).isEmpty()
+    }
+
+    @Test
+    fun `겹치는 변경이 없으면 로그인 시각만 갱신하고 세션을 만든다`() {
+        val u = newUser("login-ok@test.com")
+        `when`(passwordEncoder.matches(anyString(), anyString())).thenReturn(true)
+
+        val res = tx.execute { service.login(LoginRequestDto(email = "login-ok@test.com", password = "pw")) }!!
+
+        assertThat(res.accessToken).isNotBlank()
+        val saved = users.findById(u.id).get()
         assertThat(saved.lastLoginAt).isNotNull()
+        assertThat(saved.passwordHash).isEqualTo("oldHash")
+        assertThat(saved.version).isEqualTo(u.version)   // 로그인은 version 을 올리지 않는다
+        assertThat(refreshTokens.findIdsByUserIdNewestFirst(u.id)).hasSize(1)
     }
 
     @Test
@@ -139,8 +170,10 @@ class UserConcurrentUpdateTest @Autowired constructor(
         assertThat(saved.nickname).isEqualTo("별지기")
         assertThat(saved.version).isEqualTo(u.version + 1)
         // 로그인 시각 갱신(벌크 UPDATE)은 version 을 올리지 않아 다른 변경과 충돌하지 않는다
-        tx.executeWithoutResult { users.updateLastLoginAt(u.id, LocalDateTime.now()) }
+        assertThat(tx.execute { users.updateLastLoginAt(u.id, LocalDateTime.now(), "oldHash") }).isEqualTo(1)
         assertThat(users.findById(u.id).get().version).isEqualTo(saved.version)
+        // 확인한 해시가 이미 바뀌었으면 갱신하지 않는다(호출부가 로그인을 거부)
+        assertThat(tx.execute { users.updateLastLoginAt(u.id, LocalDateTime.now(), "staleHash") }).isZero()
     }
 
     @Test

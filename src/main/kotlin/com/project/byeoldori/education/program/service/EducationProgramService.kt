@@ -52,22 +52,13 @@ class EducationProgramService(
         repo.findById(id).orElseThrow { NotFoundException(ErrorCode.EDU_PROGRAM_NOT_FOUND) }
 
     /**
-     * 고쳐서 save() 할 문서를 읽는다. save()·delete() 는 @Version 으로 "읽은 뒤 아무도 안 고쳤을 때만" 반영된다
+     * 읽어서 고친 문서를 저장한다. save()·delete() 는 @Version 으로 "읽은 뒤 아무도 안 고쳤을 때만" 반영된다
      * → 작성자 수정과 관리자 발행·반려가 겹쳐도 한쪽 변경이 조용히 사라지지 않고(늦은 쪽 409), 지운 문서가 되살아나지 않는다.
-     * @Version 을 넣기 전에 저장된 문서는 version 이 없어(null) save() 가 새 문서로 보고 insert(_id 중복)하므로,
-     * 값이 없을 때만 0 으로 채운다. 그사이 다른 요청이 먼저 고쳤으면 아래 save() 가 충돌로 끝난다.
+     * 권한·상태 확인을 모두 통과한 뒤에만 부른다(거절될 요청이 예전 문서에 version 을 채우지 않게).
      */
-    private fun findForWrite(id: String): EducationProgram {
-        val p = findOrThrow(id)
-        if (p.version == null) {
-            mongoTemplate.updateFirst(
-                Query(Criteria.where("_id").`is`(id).and("version").`is`(null)),
-                Update().set("version", 0L),
-                EducationProgram::class.java
-            )
-            p.version = 0L
-        }
-        return p
+    private fun saveVersioned(p: EducationProgram): EducationProgram {
+        initializeMissingVersion(mongoTemplate, p)
+        return repo.save(p)
     }
 
     /**
@@ -150,7 +141,7 @@ class EducationProgramService(
     }
 
     fun update(id: String, req: UpdateProgramRequest, user: User): ProgramDetailResponse {
-        val p = findForWrite(id)
+        val p = findOrThrow(id)
         if (p.authorId != user.id) throw ForbiddenException()
         if (p.status != ProgramStatus.DRAFT && p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("작성 중(DRAFT)이거나 검수 대기(PREVIEW) 상태에서만 수정할 수 있습니다.")
@@ -172,19 +163,19 @@ class EducationProgramService(
             p.rejectReason = null
         }
 
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** DRAFT → PREVIEW (작성자 본인) */
     fun submit(id: String, user: User): ProgramDetailResponse {
-        val p = findForWrite(id)
+        val p = findOrThrow(id)
         if (p.authorId != user.id) throw ForbiddenException()
         if (p.status != ProgramStatus.DRAFT) {
             throw InvalidInputException("작성 중(DRAFT) 상태에서만 검수 요청을 할 수 있습니다.")
         }
         p.status = ProgramStatus.PREVIEW
         p.rejectReason = null
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /**
@@ -192,7 +183,7 @@ class EducationProgramService(
      * moderation.required(전역) 가 true 면 ADMIN 만, false 면 작성자 본인도 발행 가능.
      */
     fun publish(id: String, user: User): ProgramDetailResponse {
-        val p = findForWrite(id)
+        val p = findOrThrow(id)
         if (p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("검수 대기(PREVIEW) 상태에서만 발행할 수 있습니다.")
         }
@@ -207,19 +198,19 @@ class EducationProgramService(
 
         p.status = ProgramStatus.PUBLISHED
         p.rejectReason = null
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** PREVIEW → DRAFT (ADMIN 반려) */
     fun reject(id: String, user: User, reason: String? = null): ProgramDetailResponse {
         if (!isAdmin(user)) throw ForbiddenException("관리자만 반려할 수 있습니다.")
-        val p = findForWrite(id)
+        val p = findOrThrow(id)
         if (p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("검수 대기(PREVIEW) 상태에서만 반려할 수 있습니다.")
         }
         p.status = ProgramStatus.DRAFT
         p.rejectReason = reason?.trim()?.takeIf { it.isNotEmpty() }
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** PUBLISHED 전체 공개 목록 */

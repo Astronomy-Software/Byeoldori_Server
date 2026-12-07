@@ -4,7 +4,13 @@ import com.project.byeoldori.admin.service.SystemConfigService
 import com.project.byeoldori.community.post.repository.EducationPostRepository
 import com.project.byeoldori.education.program.domain.EducationProgram
 import com.project.byeoldori.education.program.domain.ProgramStatus
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.project.byeoldori.education.program.dto.UpdateProgramRequest
+import com.project.byeoldori.education.program.migration.LegacyEducationMigration
+import com.project.byeoldori.star.repository.ContentTargetRepository
+import org.springframework.boot.DefaultApplicationArguments
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.support.TransactionTemplate
 import com.project.byeoldori.education.program.repository.EducationProgramRepository
 import com.project.byeoldori.education.program.repository.QuizAttemptRepository
 import com.project.byeoldori.user.entity.User
@@ -77,6 +83,57 @@ class EducationProgramConcurrencyTest {
         assertThat(update.value.updateObject).isEqualTo(Document("\$set", Document("version", 0L)))
         assertThat(saved.value.version).isEqualTo(0L)
         assertThat(saved.value.title).isEqualTo("새 제목")
+    }
+
+    @Test
+    fun `권한·상태 확인에서 거절되는 요청은 예전 문서에 version 을 채우지 않는다`() {
+        val other = User(id = 2, email = "o@test.com", passwordHash = "x", name = "타인", phone = "010", nickname = "타인")
+        `when`(systemConfig.moderationRequired()).thenReturn(true)
+
+        program(ProgramStatus.DRAFT, version = null)
+        assertThatThrownBy { service.update("prog-1", UpdateProgramRequest(title = "x"), other) }   // 남의 글
+        assertThatThrownBy { service.publish("prog-1", admin) }                                    // DRAFT 는 발행 불가
+        assertThatThrownBy { service.reject("prog-1", other, null) }                               // 관리자만 반려
+        program(ProgramStatus.PUBLISHED, version = null)
+        assertThatThrownBy { service.submit("prog-1", author) }                                    // DRAFT 에서만 검수 요청
+        assertThatThrownBy { service.update("prog-1", UpdateProgramRequest(title = " "), author) }  // 발행된 글은 수정 불가
+
+        verify(mongoTemplate, never()).updateFirst(any(Query::class.java), any(Update::class.java), org.mockito.Mockito.eq(EducationProgram::class.java))
+        verify(repo, never()).save(any(EducationProgram::class.java))
+    }
+
+    @Test
+    fun `기동 시 URL 치환 이관도 version 이 없는 예전 문서를 채운 뒤 저장한다(insert 로 _id 중복이 나지 않게)`() {
+        val legacy = EducationProgram(
+            id = "legacy-1", title = "옛 프로그램", authorId = 1, version = null,
+            steps = listOf(Document("image", "https://byeoldori.duckdns.org/files/a.png")),
+        )
+        `when`(repo.findAll()).thenReturn(listOf(legacy))
+        val saved = ArgumentCaptor.forClass(EducationProgram::class.java)
+        `when`(repo.save(saved.capture())).thenAnswer { it.arguments[0] }
+        val systemConfig = mock(SystemConfigService::class.java)
+        // URL 치환만 아직 안 한 상태
+        `when`(systemConfig.getBool(anyString(), org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(true)
+        `when`(systemConfig.getBool(LegacyEducationMigration.DUCKDNS_KEY, false)).thenReturn(false)
+        val migration = LegacyEducationMigration(
+            eduRepo = educationPostRepo,
+            programRepo = repo,
+            targetRepo = mock(ContentTargetRepository::class.java),
+            systemConfig = systemConfig,
+            jdbc = mock(JdbcTemplate::class.java),
+            tx = TransactionTemplate(com.project.byeoldori.user.service.NoopTransactionManager()),
+            objectMapper = ObjectMapper(),
+            baseDir = "build/tmp",
+            publicBaseUrl = "https://api.byeoldori.com/files",
+            mongoTemplate = mongoTemplate,
+        )
+
+        migration.run(DefaultApplicationArguments())
+
+        verify(mongoTemplate).updateFirst(any(Query::class.java), any(Update::class.java), org.mockito.Mockito.eq(EducationProgram::class.java))
+        assertThat(saved.value.version).isEqualTo(0L)
+        assertThat(saved.value.steps.single().getString("image")).isEqualTo("https://api.byeoldori.com/files/files/a.png")
+        verify(systemConfig).set(LegacyEducationMigration.DUCKDNS_KEY, "true")
     }
 
     @Test

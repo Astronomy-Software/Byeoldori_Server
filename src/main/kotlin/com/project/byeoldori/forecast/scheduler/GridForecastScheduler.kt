@@ -21,6 +21,7 @@ import reactor.core.scheduler.Schedulers
 import java.time.Duration
 import java.time.LocalDateTime
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -51,6 +52,9 @@ class GridForecastScheduler(
     // 예약된 재시도(종료할 때 한 번에 취소). 재시도를 기다리는 스케줄러는 테스트에서 가상 시간으로 바꾼다.
     private val pendingRetries: Disposable.Composite = Disposables.composite()
     internal var retryScheduler: Scheduler = Schedulers.boundedElastic()
+
+    // 중기 수집이 지금 돌고 있는지(한 번에 하나만, collectMidExclusively)
+    private val midCollecting = AtomicBoolean(false)
 
     // 서버 시작 시 실황/초단기/단기 데이터 즉시 로드 (메모리 초기화)
     // 배포마다 기상청에서 전부 다시 받지 않도록, Redis 스냅샷이 같은 발표(tmfc)면 그것을 올리고 기상청 호출을 건너뛴다.
@@ -176,14 +180,31 @@ class GridForecastScheduler(
     }
 
     fun collectMidCombinedDirect() {
+        // 수집 중에 새 주기를 시작하면 진행 중인 수집의 재시도를 버리게 되므로, 돌고 있으면 주기를 시작하지 않는다
+        if (midCollecting.get()) {
+            logger.info("[중기예보] 이미 수집 중이라 이번 수집은 건너뜁니다")
+            return
+        }
         logger.info("중기 예보 수집·병합·저장 시작...")
-        fetchWithRetry(
-            tag = "중기예보",
-            fetchFunction = {
-                midCombinedForecastService.fetchAndSaveFromApi()
-                Mono.empty()
-            }
-        )
+        fetchWithRetry(tag = "중기예보", fetchFunction = { collectMidExclusively() })
+    }
+
+    /**
+     * 중기 수집은 한 번에 하나만 돈다(기동 보충·정기 cron·재시도 모두 여기를 지난다).
+     * 저장은 키마다 읽고-지우고-다시 넣어, 두 묶음이 겹치면 이미 지운 행을 지우거나 유니크 키가 충돌해 한쪽이 롤백됐다.
+     * 수집은 동기(기상청 응답·저장까지 끝나야 반환)라 이 플래그가 묶음 전체를 덮는다.
+     */
+    private fun collectMidExclusively(): Mono<Void> {
+        if (!midCollecting.compareAndSet(false, true)) {
+            logger.info("[중기예보] 다른 수집이 진행 중이라 이번 시도는 건너뜁니다")
+            return Mono.empty()
+        }
+        try {
+            midCombinedForecastService.fetchAndSaveFromApi()
+        } finally {
+            midCollecting.set(false)
+        }
+        return Mono.empty()
     }
 
     // 정리는 수집(06:40·18:40, 재시도 최대 5분)이 끝난 뒤에 돈다. 수집보다 먼저 돌면 새 묶음이 없는 상태에서 정리하게 된다.

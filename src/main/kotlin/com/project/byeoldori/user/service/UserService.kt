@@ -58,6 +58,8 @@ class UserService(
     @Qualifier("oauthWebClient") private val oauthWebClient: WebClient,
     transactionManager: PlatformTransactionManager,
     private val rotationGrace: RefreshRotationGrace = RefreshRotationGrace(),
+    // 운영에서는 MailDispatcher 빈(커밋 후 별도 스레드)이 주입된다. 직접 만드는 단위 테스트는 호출 스레드에서 바로 보낸다.
+    private val mailDispatcher: MailDispatcher = MailDispatcher { it.run() },
 ) {
 
     // 소셜 로그인은 외부 호출(토큰 교환·사용자 정보, 호출당 최대 10초)을 트랜잭션 밖에서 하고 DB 단계만 이 템플릿으로 묶는다
@@ -109,7 +111,9 @@ class UserService(
         }
 
         val token = emailTokenRepo.save(EmailVerificationToken(user = user))
-        emailService.sendEmailVerification(user.email, token.id)
+        // 커밋 뒤 별도 스레드에서 보낸다(SMTP 동안 DB 커넥션을 쥐지 않게). 실패하면 재발송 API 로 다시 받는다
+        val to = user.email
+        mailDispatcher.sendAfterCommit("가입 인증") { emailService.sendEmailVerification(to, token.id) }
     }
 
     // 이메일 인증을 끝내지 못했고 쓸 수 있는 인증 링크도 남지 않은 로컬 가입인지.
@@ -147,11 +151,9 @@ class UserService(
 
         emailTokenRepo.deleteAllByUserId(user.id)
         val token = emailTokenRepo.save(EmailVerificationToken(user = user))
-        try {
-            emailService.sendEmailVerification(user.email, token.id)
-        } catch (e: Exception) {
-            log.warn("인증 메일 재발송 실패 (userId={}): {}", user.id, e.message)
-        }
+        // 커밋 뒤 별도 스레드에서 보낸다. 발송 실패는 MailDispatcher 가 WARN 으로만 남겨 응답에 드러나지 않는다
+        val to = user.email
+        mailDispatcher.sendAfterCommit("인증 재발송") { emailService.sendEmailVerification(to, token.id) }
     }
 
     @Transactional(readOnly = true)
@@ -267,11 +269,11 @@ class UserService(
         passwordResetTokenRepo.deleteAllByUserId(user.id)
         val resetToken = passwordResetTokenRepo.save(PasswordResetToken(user = user))
 
-        // 메일은 토큰이 커밋된 뒤에 보낸다(SMTP 대기 동안 DB 커넥션을 쥐지 않고, 커밋이 실패하면 쓸 수 없는 링크가 나가지 않게).
-        // 발송이 실패하면 예외는 그대로 호출부로 간다(토큰만 남고, 다시 요청하면 새 토큰으로 바뀐다).
+        // 메일은 토큰이 커밋된 뒤 별도 스레드에서 보낸다(SMTP 대기 동안 DB 커넥션을 쥐지 않고, 롤백되면 쓸 수 없는 링크가 나가지 않게).
+        // 발송 실패는 WARN 으로만 남는다(다시 요청하면 새 토큰으로 바뀐다).
         val to = user.email
         val name = user.name
-        runAfterCommit { emailService.sendPasswordResetLink(to = to, name = name, token = resetToken.id) }
+        mailDispatcher.sendAfterCommit("비밀번호 재설정") { emailService.sendPasswordResetLink(to = to, name = name, token = resetToken.id) }
     }
 
     @Transactional
@@ -385,17 +387,6 @@ class UserService(
 
         cachedUserLookupService.evictByEmail(originalEmail)
         deleteOwnProfileImageAfterCommit(profileImageUrl)
-    }
-
-    // 트랜잭션 안이면 커밋이 성공한 뒤에, 아니면 바로 실행한다
-    private fun runAfterCommit(action: () -> Unit) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
-                override fun afterCommit() = action()
-            })
-        } else {
-            action()
-        }
     }
 
     // 탈퇴한 사용자의 프로필 사진(얼굴일 수 있는 PII)이 /files 공개 URL 로 계속 열리지 않게 실제 파일도 지운다.
@@ -672,6 +663,13 @@ class UserService(
         val hash = TokenHasher.sha256Hex(refresh)
         val exp = jwt.extractExpiration(refresh)
 
+        // 세션을 만들기 전에, 확인한 비밀번호 해시가 지금도 그대로이고 탈퇴하지 않았을 때만 로그인 시각을 갱신한다(행 잠금).
+        // 비밀번호 확인 사이에 재설정·탈퇴가 커밋됐으면 0 → 비밀번호가 틀린 것과 같은 응답으로 거부하고 토큰을 발급하지 않는다.
+        // 엔티티를 고치지 않으므로 그사이 커밋된 다른 컬럼도 되돌리지 않는다(UserRepository.updateLastLoginAt).
+        if (userRepository.updateLastLoginAt(user.id, LocalDateTime.now(), user.passwordHash) == 0) {
+            throw InvalidInputException(LOGIN_FAILED_MESSAGE)
+        }
+
         // 로그인마다 새 세션 행을 만든다(다른 기기의 세션은 그대로 유지).
         // 만료·폐기된 행은 지우고, 세션이 상한을 넘으면 가장 오래된 것부터 끝낸다.
         refreshTokenRepo.deleteInactiveByUserId(user.id, LocalDateTime.now())
@@ -682,8 +680,6 @@ class UserService(
         }
         refreshTokenRepo.save(RefreshToken(user = user, tokenHash = hash, expiresAt = exp))
 
-        // 엔티티를 고치지 않고 이 컬럼만 UPDATE 한다(그사이 커밋된 비밀번호 재설정·탈퇴를 되돌리지 않게, UserRepository 참고)
-        userRepository.updateLastLoginAt(user.id, LocalDateTime.now())
         return AuthResponseDto.of(
             access, refresh,
             jwt.extractExpiration(access).atZone(zone).toInstant(),
