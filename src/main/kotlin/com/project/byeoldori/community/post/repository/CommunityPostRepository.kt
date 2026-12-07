@@ -57,20 +57,30 @@ interface CommunityPostRepository : JpaRepository<CommunityPost, Long> {
     )
     fun findVisibleByTypeAndAuthorNickname(@Param("type") type: PostType, @Param("nickname") nickname: String, pageable: Pageable): Page<CommunityPost>
 
-    // 관측지 상세의 후기 목록. review_post.observation_site_id 는 FK 인덱스가 있어 추가 인덱스는 두지 않는다
+    // 관측지 상세의 후기 목록. review_post.observation_site_id 는 FK 인덱스가 있어 추가 인덱스는 두지 않는다.
+    // exists 대신 내부 조인으로 써서 옵티마이저가 그 관측지의 후기(review_post)부터 좁혀 읽을 수 있게 한다
+    // (review_post 의 PK 가 post_id 라 글 하나에 최대 한 행이어서 결과가 중복되지 않는다).
+    // count 도 review_post 를 기준으로 센다. 정렬(Pageable 의 Sort)은 첫 별칭 p 기준으로 붙는다
     @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p where p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW and exists (select 1 from ReviewPost r where r.post = p and r.observationSite.id = :siteId)",
-        countQuery = "select count(p) from CommunityPost p where p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW and exists (select 1 from ReviewPost r where r.post = p and r.observationSite.id = :siteId)"
+        value = "select p from CommunityPost p join ReviewPost r on r.post = p where r.observationSite.id = :siteId and p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW",
+        countQuery = "select count(r) from ReviewPost r where r.observationSite.id = :siteId and r.post.type = com.project.byeoldori.community.common.domain.PostType.REVIEW"
     )
     fun findReviewsBySiteId(@Param("siteId") siteId: Long, pageable: Pageable): Page<CommunityPost>
 
     @Query("SELECT SUM(p.likeCount) FROM ReviewPost r JOIN r.post p WHERE r.observationSite.id = :siteId")
     fun sumLikesBySiteId(@Param("siteId") siteId: Long): Long?
 
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    // 영속성 컨텍스트를 비우지 않는다(clearAutomatically 없음) — 비우면 상세 조회가 글·작성자·권한을 다시 읽어야 했다.
+    // 그래서 이 트랜잭션에서 이미 읽은 엔티티는 증가 전 값이다. 호출자(PostService.detail)가 findRowById 로 글 행 값만 다시 읽는다.
+    @Modifying(flushAutomatically = true)
     @Query("update CommunityPost p set p.viewCount = p.viewCount + 1 where p.id = :postId")
     fun increaseViewCount(@Param("postId") postId: Long): Int
+
+    // 영속성 컨텍스트의 엔티티가 아닌 DB 의 현재 글 행 값(방금 올린 조회수 포함)을 읽는다. 작성자·댓글·좋아요·이미지는 읽지 않는다.
+    // (EntityManager.refresh 는 cascade ALL 인 댓글·좋아요·이미지 컬렉션까지 모두 읽어 쓰지 않는다)
+    @Query("select p.title as title, p.content as content, p.viewCount as viewCount, p.likeCount as likeCount, p.commentCount as commentCount, p.updatedAt as updatedAt from CommunityPost p where p.id = :postId")
+    fun findRowById(@Param("postId") postId: Long): PostRowView?
 
     // 댓글·좋아요 수도 조회수처럼 원자적 증감으로만 바꾼다. 엔티티 필드를 고쳐 flush 하면
     // 트랜잭션 시작 때 읽은 값으로 행 전체를 다시 써서 동시에 올라간 다른 카운터를 덮어쓴다.

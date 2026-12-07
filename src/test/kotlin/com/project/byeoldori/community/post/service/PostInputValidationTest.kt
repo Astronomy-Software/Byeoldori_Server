@@ -174,4 +174,24 @@ class PostInputValidationTest @Autowired constructor(
         em.flush(); em.clear()
         assertThat(postRepo.findById(id).get().viewCount).isEqualTo(1)
     }
+
+    @Test
+    fun `센 상세 조회는 증가 뒤 글 행을 다시 읽어 그사이 바뀐 조회수·제목을 돌려주고, 댓글·좋아요·이미지 목록은 읽지 않는다`() {
+        val writer = user(6); val reader = user(7)
+        val id = postService.create(writer, PostType.FREE, PostCreateRequest(title = "처음 제목", content = "c"))
+        em.flush(); em.clear()
+        val loaded = postRepo.findById(id).get()   // 상세가 처음 읽을 엔티티(같은 영속성 컨텍스트)
+        assertThat(org.hibernate.Hibernate.isInitialized(loaded.comments)).isFalse()
+
+        // 처음 읽은 뒤 다른 요청이 조회수를 올리고 제목을 고친 것처럼, 영속성 컨텍스트를 거치지 않고 행을 바꾼다
+        em.entityManager.createNativeQuery("update community set view_count = 10, title = '고친 제목' where id = :id")
+            .setParameter("id", id).executeUpdate()
+
+        val res = postService.detail(id, reader, "u:${reader.id}")
+        assertThat(res.viewCount).isEqualTo(11)
+        assertThat(res.title).isEqualTo("고친 제목")
+        assertThat(org.hibernate.Hibernate.isInitialized(loaded.comments)).isFalse()
+        assertThat(org.hibernate.Hibernate.isInitialized(loaded.likes)).isFalse()
+        assertThat(org.hibernate.Hibernate.isInitialized(loaded.images)).isFalse()
+    }
 }

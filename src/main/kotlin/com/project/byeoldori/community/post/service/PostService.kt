@@ -258,25 +258,28 @@ class PostService(
      */
     @Transactional
     fun detail(postId: Long, user: User? = null, viewer: String? = null): PostResponse {
+        val p = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
+        // 글 타입은 작성 뒤 바뀌지 않고, 교육·후기 부가 정보는 그 타입 글에만 있다 — 다른 타입은 조회하지 않는다
+        val eduPost = if (p.type == PostType.EDUCATION) eduRepo.findById(postId).orElse(null) else null
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(조회수도 올리지 않음)
-        eduRepo.findById(postId).orElse(null)?.let { ep ->
-            if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
-                throw NotFoundException(ErrorCode.POST_NOT_FOUND)
-            }
+        if (eduPost != null && eduPost.status == EducationStatus.DRAFT && p.author.id != user?.id) {
+            throw NotFoundException(ErrorCode.POST_NOT_FOUND)
         }
-        val found = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
         // 작성자 본인 조회는 조회수에 넣지 않는다 — 웹 수정 화면이 폼을 채우려고 이 API 를 부르고
         // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
         // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
-        if (viewer != null && found.author.id != user?.id && viewCounter.firstView(postId, viewer)) {
-            increaseViewCountOrRelease(postId, viewer)
-        }
-
-        // 증가 쿼리가 영속성 컨텍스트를 비우므로 다시 읽어 최신 조회수를 돌려준다
-        val p = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
+        val counted = viewer != null && p.author.id != user?.id && viewCounter.firstView(postId, viewer)
+        // 증가는 DB 에서 원자적으로 하고 영속성 컨텍스트는 비우지 않는다. 처음 읽은 p 는 증가 전 값이므로
+        // 센 경우 글 행 값만 다시 읽어, 동시에 들어온 다른 조회·수정·좋아요·댓글 수까지 반영된 값을 돌려준다
+        // (증가 UPDATE 가 최신 행 위에 쓰였으므로 같은 트랜잭션의 다시 읽기는 그 행을 본다). 작성자·연관 목록은 다시 읽지 않는다.
+        val row: PostRowView? = if (counted) {
+            increaseViewCountOrRelease(postId, viewer!!)
+            // 증가 UPDATE 가 행 잠금을 쥐고 있어 트랜잭션 안에서 행이 사라지지 않는다. null 이면 처음 읽은 값을 쓴다
+            postRepo.findRowById(postId)
+        } else null
         val images = imgRepo.findAllByPostIdOrderBySortOrderAsc(postId).map { it.url }
 
-        val review = reviewRepo.findById(postId).orElse(null)?.let {
+        val review = (if (p.type == PostType.REVIEW) reviewRepo.findById(postId).orElse(null) else null)?.let {
             val targets: List<String> = contentTargetService
                 .listTargetsOf(ContentType.REVIEW, postId)
                 .sortedBy { t -> t.sortOrder }
@@ -292,7 +295,7 @@ class PostService(
                 score = it.score
             )
         }
-        val education = eduRepo.findById(postId).orElse(null)?.let { ep ->
+        val education = eduPost?.let { ep ->
             val targets = contentTargetService
                 .listTargetsOf(ContentType.EDUCATION, postId)
                 .sortedBy { t -> t.sortOrder }
@@ -309,10 +312,10 @@ class PostService(
         val liked = if (user != null) likeRepository.existsByPostIdAndUserId(postId, user.id) else false
 
         return PostResponse(
-            id = p.id!!, type = p.type, title = p.title, content = p.content, authorId = p.author.id,
+            id = p.id!!, type = p.type, title = row?.title ?: p.title, content = row?.content ?: p.content, authorId = p.author.id,
             authorNickname = p.author.nickname, authorProfileImageUrl = if (user != null) p.author.profileImageUrl else null, images = images,
-            review = review, education = education, viewCount = p.viewCount, likeCount = p.likeCount,
-            commentCount = p.commentCount, createdAt = p.createdAt, updatedAt = p.updatedAt, liked = liked
+            review = review, education = education, viewCount = row?.viewCount ?: p.viewCount, likeCount = row?.likeCount ?: p.likeCount,
+            commentCount = row?.commentCount ?: p.commentCount, createdAt = p.createdAt, updatedAt = row?.updatedAt ?: p.updatedAt, liked = liked
         )
     }
 
