@@ -124,6 +124,24 @@ class OAuthLoginTransactionTest {
     }
 
     @Test
+    fun `제공자 오류 본문은 응답 메시지와 로그에 들어가지 않고, 로그에는 제공자와 상태 코드만 남는다`() {
+        tokenStatus = HttpStatus.BAD_REQUEST
+        val logger = org.slf4j.LoggerFactory.getLogger(UserService::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            assertThatThrownBy { service.loginWithGoogle("bad", "https://byeoldori.com/auth/callback") }
+                .isInstanceOf(UnauthorizedException::class.java)
+                .hasMessage("OAuth 토큰 교환 실패")
+        } finally {
+            logger.detachAppender(appender)
+        }
+        val logs = appender.list.map { it.formattedMessage }
+        assertThat(logs).noneMatch { it.contains("invalid_grant") }
+        assertThat(logs).anyMatch { it.contains("oauth2.googleapis.com") && it.contains("400") }
+    }
+
+    @Test
     fun `다른 방식으로 가입된 이메일이면 예전처럼 409 이고 트랜잭션은 롤백된다`() {
         val kakaoUser = User(id = 5, email = "new@test.com", passwordHash = "x", name = "기존", phone = "").apply { provider = "kakao"; providerId = "k-9" }
         `when`(userRepository.findByEmail("new@test.com")).thenReturn(Optional.of(kakaoUser))
