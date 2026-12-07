@@ -4,17 +4,19 @@ import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.forecast.dto.*
 import com.project.byeoldori.forecast.service.*
 import io.swagger.v3.oas.annotations.Operation
-import org.slf4j.LoggerFactory
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 
+/**
+ * 앱·웹은 기기의 현재 위치로 이 API 를 부른다. 요청 좌표는 개인 위치정보라 로그에 남기지 않는다
+ * (요청 수·지연은 HTTP 메트릭으로 본다).
+ */
 @RestController
 @RequestMapping("/weather")
 class WeatherController(
     private val foreCastService: ForeCastService,
     private val midCombinedForecastService: MidCombinedForecastService,
 ) {
-    private val logger = LoggerFactory.getLogger(this::class.java)
 
     @Operation(
         summary = "실황 날씨 조회",
@@ -25,7 +27,6 @@ class WeatherController(
         @RequestParam lat: Double,
         @RequestParam lon: Double,
     ): ResponseEntity<ApiResponse<LiveForecastResponseDTO>> {
-        logger.info("LiveWeather 호출 lat={}, lon={}", lat, lon)
         return ResponseEntity.ok(ApiResponse.ok(foreCastService.getLiveWeather(lat, lon)))
     }
 
@@ -34,7 +35,6 @@ class WeatherController(
         @RequestParam lat: Double,
         @RequestParam lon: Double,
     ): ForecastResponseDTO {
-        logger.info("ForecastData 호출 lat $lat, lon $lon")
         return foreCastService.getForecastDataByLocation(lat, lon)
     }
 
@@ -47,7 +47,6 @@ class WeatherController(
         @RequestParam lat: Double,
         @RequestParam lon: Double
     ): ResponseEntity<ApiResponse<WeatherSummaryDto>> {
-        logger.info("WeatherSummary 호출 lat={}, lon={}", lat, lon)
         return ResponseEntity.ok(ApiResponse.ok(foreCastService.getWeatherSummary(lat, lon)))
     }
 }

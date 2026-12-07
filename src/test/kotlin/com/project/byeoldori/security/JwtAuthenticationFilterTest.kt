@@ -23,7 +23,7 @@ class JwtAuthenticationFilterTest {
 
     private val jwt = JwtUtil("test-secret-key-for-unit-tests-1234567890", accessExpMs = 3_600_000, refreshExpMs = 1_209_600_000)
     private val lookup = mock(CachedUserLookupService::class.java)
-    private val filter = JwtAuthenticationFilter(jwt, lookup, ObjectMapper())
+    private val filter = JwtAuthenticationFilter(jwt, lookup, ObjectMapper(), ClientIpResolver(""))
 
     @AfterEach
     fun clear() = SecurityContextHolder.clearContext()
@@ -146,6 +146,27 @@ class JwtAuthenticationFilterTest {
         val (res, chain, _) = runAt("GET", "/community/posts/1", jwt.generateAccessToken("u@test.com"))
         assertThat(res.status).isEqualTo(503)
         assertThat(chain.request).isNull()
+    }
+
+    @Test
+    fun `거부 로그의 IP 는 클라이언트가 정하는 X-Forwarded-For 맨 왼쪽이 아니라 nginx 가 본 주소다`() {
+        val logger = org.slf4j.LoggerFactory.getLogger(JwtAuthenticationFilter::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            val req = MockHttpServletRequest("GET", "/users/me").apply {
+                remoteAddr = "127.0.0.1"
+                addHeader("X-Forwarded-For", "198.51.100.66, 203.0.113.9")
+                // refresh 토큰으로 인증 시도 → IP 를 남기는 거부 로그가 나온다(만료 토큰은 validateToken 이 조용히 거른다)
+                addHeader("Authorization", "Bearer ${jwt.generateRefreshToken("u@test.com")}")
+            }
+            filter.doFilter(req, MockHttpServletResponse(), MockFilterChain())
+        } finally {
+            logger.detachAppender(appender)
+        }
+        val logs = appender.list.map { it.formattedMessage }
+        assertThat(logs).anyMatch { it.contains("203.0.113.9") }
+        assertThat(logs).noneMatch { it.contains("198.51.100.66") }
     }
 
     @Test

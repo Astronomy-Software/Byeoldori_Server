@@ -91,6 +91,75 @@ class LocalStorageServiceTest {
     }
 
     @Test
+    fun `저장한 원본에는 EXIF 가 남지 않고, 회전은 픽셀에 적용되어 있다`() {
+        val src = jpegWithOrientation6()
+        assertThat(String(src.bytes, Charsets.ISO_8859_1)).contains("Exif")
+
+        val url = service().storeImage(src)
+
+        val stored = Files.readAllBytes(dir.resolve(url.removePrefix("$base/files/")))
+        assertThat(String(stored, Charsets.ISO_8859_1)).doesNotContain("Exif")
+        val img = ImageIO.read(stored.inputStream())
+        assertThat(img.width).isEqualTo(600)
+        assertThat(img.height).isEqualTo(800)
+    }
+
+    @Test
+    private fun jpegWithGpsSecret(): ByteArray {
+        val jpeg = ByteArrayOutputStream().also {
+            ImageIO.write(BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB), "jpeg", it)
+        }.toByteArray()
+        val payload = "Exif".toByteArray() + byteArrayOf(0, 0) + "GPS-SECRET".toByteArray()
+        val len = payload.size + 2
+        val app1 = byteArrayOf(0xFF.toByte(), 0xE1.toByte(), (len shr 8).toByte(), len.toByte()) + payload
+        return jpeg.copyOfRange(0, 2) + app1 + jpeg.copyOfRange(2, jpeg.size)
+    }
+
+    @Test
+    fun `메타데이터를 지울 수 없는 이미지(끝이 잘린 PNG)는 저장하지 않고 400 으로 거부한다`() {
+        val truncated = png().bytes.let { it.copyOfRange(0, it.size - 6) }
+        val file = MockMultipartFile("file", "cut.png", "image/png", truncated)
+        assertThat(ImageHeaderReader.readSize(file)).isEqualTo(800 to 600) // 헤더 검사는 통과하는 파일
+
+        assertThatThrownBy { service().storeImage(file) }
+            .isInstanceOf(InvalidInputException::class.java)
+            .hasMessage(com.project.byeoldori.community.common.util.ImageMetadataStripper.STRIP_FAILED_MESSAGE)
+        assertThat(Files.list(dir).use { it.count() }).isZero()
+    }
+
+    @Test
+    fun `마지막 EOI 만 빠진 JPEG 는 받고, 저장본에는 EXIF 가 없다`() {
+        val missingEoi = jpegWithGpsSecret().let { it.copyOfRange(0, it.size - 2) }
+        val url = service().storeImage(MockMultipartFile("file", "cut.jpg", "image/jpeg", missingEoi))
+        val stored = Files.readAllBytes(dir.resolve(url.removePrefix("$base/files/")))
+        assertThat(String(stored, Charsets.ISO_8859_1)).doesNotContain("GPS-SECRET")
+        assertThat(ImageIO.read(stored.inputStream()).width).isEqualTo(64)
+    }
+
+    @Test
+    fun `첨부로 올린 사진도 촬영 정보를 지우고, 지울 수 없는 이미지 첨부는 400 이다`() {
+        val url = service().storeFile(MockMultipartFile("file", "photo.jpg", "image/jpeg", jpegWithGpsSecret()))
+        assertThat(url).contains("/files/attach/")
+        val stored = Files.readAllBytes(dir.resolve(url.removePrefix("$base/files/")))
+        assertThat(String(stored, Charsets.ISO_8859_1)).doesNotContain("GPS-SECRET", "Exif")
+        assertThat(ImageIO.read(stored.inputStream()).width).isEqualTo(64)
+
+        // 확장자가 문서여도 내용이 이미지면 같은 규칙
+        val asPdfName = service().storeFile(MockMultipartFile("file", "scan.pdf", "application/pdf", jpegWithGpsSecret()))
+        assertThat(String(Files.readAllBytes(dir.resolve(asPdfName.removePrefix("$base/files/"))), Charsets.ISO_8859_1))
+            .doesNotContain("GPS-SECRET")
+
+        val brokenPng = png().bytes.let { it.copyOfRange(0, it.size - 6) }
+        assertThatThrownBy { service().storeFile(MockMultipartFile("file", "cut.png", "image/png", brokenPng)) }
+            .isInstanceOf(InvalidInputException::class.java)
+
+        // 이미지가 아닌 첨부는 그대로 저장
+        val text = "hello".toByteArray()
+        val t = service().storeFile(MockMultipartFile("file", "a.txt", "text/plain", text))
+        assertThat(Files.readAllBytes(dir.resolve(t.removePrefix("$base/files/")))).isEqualTo(text)
+    }
+
+    @Test
     fun `우리 스토리지 URL 만 자기 URL 로 보고 외부·경로 탈출 URL 은 거부한다`() {
         val storage = service()
         val own = storage.storeImage(png())

@@ -24,7 +24,10 @@ import java.nio.charset.StandardCharsets
 class JwtAuthenticationFilter(
     private val jwtUtil: JwtUtil,  // JWT 생성/검증 유틸리티 주입
     private val cachedUserLookupService: CachedUserLookupService,
-    private val objectMapper: ObjectMapper
+    private val objectMapper: ObjectMapper,
+    // 로그의 IP 는 클라이언트가 바꿀 수 없는 값(nginx 가 본 주소·검증된 프록시 헤더)으로 남긴다.
+    // request.remoteAddr 는 ForwardedHeaderFilter 가 X-Forwarded-For 맨 왼쪽(클라이언트가 정하는 값)으로 바꿔 둔다.
+    private val clientIpResolver: ClientIpResolver,
 ) : OncePerRequestFilter() {
 
     // 요청 헤더에서 JWT를 추출하고, 유효하면 SecurityContext에 인증 정보를 등록
@@ -48,7 +51,7 @@ class JwtAuthenticationFilter(
                 if (jwtUtil.validateToken(token)) {
                     // 2. typ 클레임이 access인지 검증. refresh 토큰으로는 인증 거부.
                     if (!jwtUtil.isTokenType(token, "access")) {
-                        logger.warn("access 토큰이 아닌 토큰으로 인증 시도 - IP: ${request.remoteAddr}")
+                        logger.warn("access 토큰이 아닌 토큰으로 인증 시도 - IP: ${clientIpResolver.resolve(request)}")
                         rejection = "유효하지 않은 토큰입니다."
                     } else {
                     val userEmail = jwtUtil.extractEmail(token)
@@ -66,24 +69,24 @@ class JwtAuthenticationFilter(
                     }
                 }
             } catch (e: ExpiredJwtException) {
-                logger.warn("Access Token 만료 - IP: ${request.remoteAddr}")
+                logger.warn("Access Token 만료 - IP: ${clientIpResolver.resolve(request)}")
                 rejection = "Access Token이 만료되었습니다."
             } catch (e: SignatureException) {
-                logger.warn("JWT 서명 오류 발생 - IP: ${request.remoteAddr}")
+                logger.warn("JWT 서명 오류 발생 - IP: ${clientIpResolver.resolve(request)}")
                 rejection = "잘못된 서명입니다."
             } catch (e: MalformedJwtException) {
-                logger.warn("JWT 형식 오류 발생 - IP: ${request.remoteAddr}")
+                logger.warn("JWT 형식 오류 발생 - IP: ${clientIpResolver.resolve(request)}")
                 rejection = "잘못된 토큰 형식입니다."
             } catch (e: Exception) {
                 // 사용자 조회 중 DB 장애(커넥션 풀 고갈·DB 재시작 등)는 토큰 문제가 아니다.
                 // 401 로 답하면 웹이 재발급 실패 후 로그인 상태를 지워 버리므로 503 으로 구분한다.
                 // (커넥션을 못 얻으면 DataAccessException 이 아니라 CannotCreateTransactionException 이 난다)
                 if (e is DataAccessException || e is TransactionException) {
-                    logger.error("JWT 인증 중 사용자 조회 실패(DB 장애) - IP: ${request.remoteAddr}", e)
+                    logger.error("JWT 인증 중 사용자 조회 실패(DB 장애) - IP: ${clientIpResolver.resolve(request)}", e)
                     sendErrorResponse(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE, "일시적인 서버 오류입니다. 잠시 후 다시 시도해주세요.")
                     return
                 }
-                logger.error("알 수 없는 JWT 인증 오류 - IP: ${request.remoteAddr}", e)
+                logger.error("알 수 없는 JWT 인증 오류 - IP: ${clientIpResolver.resolve(request)}", e)
                 rejection = "인증에 실패했습니다."
             }
         }

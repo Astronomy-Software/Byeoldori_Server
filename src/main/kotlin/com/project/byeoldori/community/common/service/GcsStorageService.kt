@@ -5,6 +5,7 @@ import com.google.cloud.storage.StorageOptions
 import com.project.byeoldori.common.exception.ErrorCode
 import com.project.byeoldori.common.exception.InvalidInputException
 import com.project.byeoldori.community.common.util.ImageHeaderReader
+import com.project.byeoldori.community.common.util.ImageMetadataStripper
 import com.project.byeoldori.community.common.util.ImageMagicDetector
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -58,9 +59,8 @@ class GcsStorageService(
             .setContentType("image/$sniff")
             .build()
 
-        file.inputStream.use { input ->
-            storage.create(blobInfo, input.readBytes())
-        }
+        // 원본은 공개 URL 로 서빙되므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 올린다(지울 수 없으면 400)
+        storage.create(blobInfo, ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height))
 
         // 썸네일 생성 (400x400, JPEG, EXIF 스트리핑 포함)
         // 원본 스트림에서 만들어야 EXIF Orientation 대로 회전된다(BufferedImage 로는 회전 정보가 사라짐)
@@ -122,7 +122,8 @@ class GcsStorageService(
         file.contentType?.let { builder.setContentType(it) }
         val blobInfo = builder.build()
 
-        file.inputStream.use { input -> storage.create(blobInfo, input.readBytes()) }
+        // 이미지 첨부는 촬영 정보를 지운 바이트로 올린다(지울 수 없으면 400)
+        storage.create(blobInfo, AttachmentPolicy.bytesToStore(file))
 
         return "${publicBaseUrl.trimEnd('/')}/$objectName"
     }

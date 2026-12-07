@@ -2,6 +2,7 @@ package com.project.byeoldori.community.common.service
 
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.common.util.ImageHeaderReader
+import com.project.byeoldori.community.common.util.ImageMetadataStripper
 import com.project.byeoldori.community.common.util.ImageMagicDetector
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -51,6 +52,10 @@ class LocalStorageService(
             throw InvalidInputException(ErrorCode.FILE_TOO_LARGE.message)
         }
 
+        // 원본은 /files/** 로 누구나 받을 수 있으므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 저장한다.
+        // 지울 수 없는 파일은 여기서 400 으로 거부된다(디스크에 아무것도 남기지 않음).
+        val cleaned = ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height)
+
         // 4) 저장 경로(날짜 폴더)
         val datePath = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString().replace("-", "/")
         val dir = Paths.get(baseDir, datePath)
@@ -61,10 +66,7 @@ class LocalStorageService(
         val filename = "$uuid.$sniff"
         val target = dir.resolve(filename)
 
-        // MultipartFile 스트림은 한 번 읽으면 소진되므로, 위에서 read한 후 다시 InputStream을 열어야 함
-        file.inputStream.use { input ->
-            Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
-        }
+        Files.write(target, cleaned)
 
         // 7) 썸네일 생성 (400x400, JPEG, EXIF 스트리핑)
         //    이름은 원본과 같은 uuid → thumbnailUrlOf 로 찾고 deleteImageByUrl 로 함께 지운다
@@ -145,6 +147,8 @@ class LocalStorageService(
 
     override fun storeFile(file: MultipartFile): String {
         val ext = AttachmentPolicy.validateAndExt(file)
+        // 이미지 첨부는 촬영 정보를 지운 바이트(지울 수 없으면 여기서 400, 디스크에 남기지 않음)
+        val bytes = AttachmentPolicy.bytesToStore(file)
 
         // 리소스 핸들러는 /files/** → baseDir/ 로 서빙한다. 그러므로 디스크는 baseDir/attach/date 에
         // 저장하고 URL 은 publicBaseUrl/files/attach/date 로 반환해야 실제 접근 경로가 일치한다.
@@ -156,7 +160,7 @@ class LocalStorageService(
 
         val filename = UUID.randomUUID().toString().replace("-", "") + "." + ext
         val target = dir.resolve(filename)
-        file.inputStream.use { Files.copy(it, target, StandardCopyOption.REPLACE_EXISTING) }
+        Files.write(target, bytes)
 
         return listOf(publicBaseUrl.trimEnd('/'), "files", "attach", datePath, filename)
             .joinToString("/")

@@ -32,7 +32,10 @@ import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.util.LinkedMultiValueMap
 import org.springframework.web.multipart.MultipartFile
 import org.springframework.web.reactive.function.BodyInserters
+import org.springframework.web.reactive.function.client.ClientResponse
 import org.springframework.web.reactive.function.client.WebClient
+import reactor.core.publisher.Mono
+import java.net.URI
 import java.time.LocalDateTime
 
 @Service
@@ -522,11 +525,7 @@ class UserService(
             .contentType(MediaType.APPLICATION_FORM_URLENCODED)
             .body(BodyInserters.fromFormData(formData))
             .retrieve()
-            .onStatus({ it.isError }) { res ->
-                res.bodyToMono(String::class.java).map {
-                    UnauthorizedException("OAuth 토큰 교환 실패: $it")
-                }
-            }
+            .onStatus({ it.isError }) { res -> providerError(res, tokenUrl, "OAuth 토큰 교환 실패") }
             .bodyToMono(Map::class.java)
             .blockForOAuth() ?: throw UnauthorizedException("OAuth 토큰 교환 응답 없음")
     }
@@ -537,13 +536,18 @@ class UserService(
             .uri(userInfoUrl)
             .header("Authorization", "Bearer $accessToken")
             .retrieve()
-            .onStatus({ it.isError }) { res ->
-                res.bodyToMono(String::class.java).map {
-                    UnauthorizedException("OAuth 사용자 정보 조회 실패: $it")
-                }
-            }
+            .onStatus({ it.isError }) { res -> providerError(res, userInfoUrl, "OAuth 사용자 정보 조회 실패") }
             .bodyToMono(Map::class.java)
             .blockForOAuth() ?: throw UnauthorizedException("OAuth 사용자 정보 응답 없음")
+    }
+
+    /**
+     * 제공자 오류 응답. 본문(오류 설명·요청 정보)은 클라이언트 응답에도 로그에도 넣지 않고 읽어 버린다.
+     * 로그에는 제공자 호스트·단계·상태 코드만 남긴다.
+     */
+    private fun providerError(res: ClientResponse, url: String, message: String): Mono<Throwable> {
+        log.warn("{} (provider={}, status={})", message, URI.create(url).host, res.statusCode().value())
+        return res.releaseBody().then(Mono.fromCallable<Throwable> { UnauthorizedException(message) })
     }
 
     /**

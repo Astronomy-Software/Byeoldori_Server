@@ -103,6 +103,58 @@ class GlobalExceptionHandlerTest {
         assertThat(res.body?.message).doesNotContain("Duplicate", "UK2ty")
     }
 
+    private fun captureLogs(block: () -> Unit): List<String> {
+        val logger = org.slf4j.LoggerFactory.getLogger(GlobalExceptionHandler::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try { block() } finally { logger.detachAppender(appender) }
+        return appender.list.map { it.formattedMessage }
+    }
+
+    @Test
+    fun `DB 제약 위반 로그에는 메시지 원문 없이 SQLState·오류 코드·제약 종류·이름만 남는다`() {
+        val sqlEx = java.sql.SQLIntegrityConstraintViolationException(
+            "Duplicate entry 'foo@bar.com' for key 'users.email'", "23000", 1062
+        )
+        val hibernate = org.hibernate.exception.ConstraintViolationException("could not execute statement", sqlEx, "users.email")
+        val e = DataIntegrityViolationException("could not execute statement", hibernate)
+
+        val logs = captureLogs { handler.handleDataIntegrity(e, MockHttpServletRequest("POST", "/auth/signup")) }
+
+        assertThat(logs).hasSize(1)
+        assertThat(logs[0]).doesNotContain("foo@bar.com", "Duplicate entry").contains("23000", "1062", "constraint=users.email")
+    }
+
+    @Test
+    fun `제약 이름에 값이 섞인 것 같으면 남기지 않는다, Hibernate 원문 로그는 꺼 둔다`() {
+        val sqlEx = java.sql.SQLIntegrityConstraintViolationException("x", "23000", 1062)
+        val hibernate = org.hibernate.exception.ConstraintViolationException("x", sqlEx, "users 'foo@bar.com'")
+        val logs = captureLogs {
+            handler.handleDataIntegrity(DataIntegrityViolationException("x", hibernate), MockHttpServletRequest("POST", "/auth/signup"))
+        }
+        assertThat(logs[0]).doesNotContain("foo@bar.com").contains("constraint=null")
+
+        val props = java.io.File("src/main/resources/application.properties").readLines().map { it.trim() }
+        assertThat(props).contains("logging.level.org.hibernate.engine.jdbc.spi.SqlExceptionHelper=OFF")
+    }
+
+    class SizeParam(@field:jakarta.validation.constraints.Max(100) val size: Int)
+
+    @Test
+    fun `파라미터 검증 실패는 원문 대신 필드 이름과 고정 문구를 준다`() {
+        val violations = jakarta.validation.Validation.buildDefaultValidatorFactory().use { it.validator.validate(SizeParam(1000)) }
+        val e = jakarta.validation.ConstraintViolationException("list.size: 100 이하여야 합니다", violations)
+        assertThat(resolver.resolveMethod(e)?.name).isEqualTo("handleConstraintViolation")
+
+        val res = handler.handleConstraintViolation(e)
+
+        assertThat(res.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(res.body?.message).isEqualTo("'size' 값이 올바르지 않습니다.")
+
+        val noField = handler.handleConstraintViolation(jakarta.validation.ConstraintViolationException("raw text", emptySet()))
+        assertThat(noField.body?.message).isEqualTo("요청 값이 올바르지 않습니다.")
+    }
+
     @Test
     fun `multipart 파트 누락·깨진 multipart 는 400, 용량 초과는 그대로 413`() {
         val missingPart = MissingServletRequestPartException("file")
