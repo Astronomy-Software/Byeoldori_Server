@@ -269,10 +269,14 @@ class PostService(
         // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
         // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
         val counted = viewer != null && p.author.id != user?.id && viewCounter.firstView(postId, viewer)
-        if (counted) increaseViewCountOrRelease(postId, viewer!!)
-        // 증가는 DB 에서 원자적으로 하고 영속성 컨텍스트는 비우지 않는다. p.viewCount 는 증가 전 값이라
-        // 이번 조회를 센 경우 응답에만 1 을 더한다(글·작성자를 다시 읽지 않는다)
-        val viewCount = p.viewCount + if (counted) 1 else 0
+        // 증가는 DB 에서 원자적으로 하고 영속성 컨텍스트는 비우지 않는다. 처음 읽은 p 는 증가 전 값이므로
+        // 센 경우 글 행 값만 다시 읽어, 동시에 들어온 다른 조회·수정·좋아요·댓글 수까지 반영된 값을 돌려준다
+        // (증가 UPDATE 가 최신 행 위에 쓰였으므로 같은 트랜잭션의 다시 읽기는 그 행을 본다). 작성자·연관 목록은 다시 읽지 않는다.
+        val row: PostRowView? = if (counted) {
+            increaseViewCountOrRelease(postId, viewer!!)
+            // 증가 UPDATE 가 행 잠금을 쥐고 있어 트랜잭션 안에서 행이 사라지지 않는다. null 이면 처음 읽은 값을 쓴다
+            postRepo.findRowById(postId)
+        } else null
         val images = imgRepo.findAllByPostIdOrderBySortOrderAsc(postId).map { it.url }
 
         val review = (if (p.type == PostType.REVIEW) reviewRepo.findById(postId).orElse(null) else null)?.let {
@@ -308,10 +312,10 @@ class PostService(
         val liked = if (user != null) likeRepository.existsByPostIdAndUserId(postId, user.id) else false
 
         return PostResponse(
-            id = p.id!!, type = p.type, title = p.title, content = p.content, authorId = p.author.id,
+            id = p.id!!, type = p.type, title = row?.title ?: p.title, content = row?.content ?: p.content, authorId = p.author.id,
             authorNickname = p.author.nickname, authorProfileImageUrl = if (user != null) p.author.profileImageUrl else null, images = images,
-            review = review, education = education, viewCount = viewCount, likeCount = p.likeCount,
-            commentCount = p.commentCount, createdAt = p.createdAt, updatedAt = p.updatedAt, liked = liked
+            review = review, education = education, viewCount = row?.viewCount ?: p.viewCount, likeCount = row?.likeCount ?: p.likeCount,
+            commentCount = row?.commentCount ?: p.commentCount, createdAt = p.createdAt, updatedAt = row?.updatedAt ?: p.updatedAt, liked = liked
         )
     }
 
