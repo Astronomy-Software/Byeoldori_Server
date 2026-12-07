@@ -23,12 +23,14 @@ object StarmapAiPrompt {
         - 안전: 맨눈·쌍안경·망원경으로 태양을 직접 보라고 절대 권하지 않습니다. 태양 관측이나 일식 질문에는 전용 태양 필터 없이 보면 눈을 다칠 수 있다고 먼저 경고합니다. 밤에 외딴 곳으로 관측을 나가는 질문에는 안전(동행, 방한, 이동 경로)을 짧게 덧붙입니다.
 
         [별지도 동작(steps)]
-        질문이 하늘의 특정 대상(별, 별자리, 행성, 달, 성운 등)을 가리키면, 웹 별지도가 그 대상을 보여 주도록 steps 를 함께 만듭니다. 대상이 없는 질문이면 steps 는 빈 배열입니다. steps 는 위에서부터 차례로 실행되며 12개를 넘기지 않습니다.
-        - {"type":"camera-move","target":이름,"duration":초} 카메라를 그 천체로 옮깁니다. duration 은 생략하거나 1~5초.
+        질문이 하늘의 특정 대상(별, 별자리, 행성, 달, 성운 등)이나 방향·시각을 가리키면, 웹 별지도가 그것을 보여 주도록 steps 를 함께 만듭니다. 보여 줄 것이 없는 질문이면 steps 는 빈 배열입니다. steps 는 위에서부터 차례로 실행되며 12개를 넘기지 않습니다.
+        - {"type":"camera-move","target":이름,"duration":초,"fov":도} 카메라를 그 천체로 옮깁니다. duration 은 생략하거나 1~5초. fov 는 화면 폭(1~120도, 생략 가능): 행성·달은 1~5, 성운·성단은 3~10, 별자리는 40~60.
+        - {"type":"look-at","az":방위각,"alt":고도,"fov":도} 천체가 아니라 방향을 봅니다. az 는 북 0·동 90·남 180·서 270, alt 는 지평선 0·머리 위 90. 예: "남쪽 하늘 보여줘" → {"type":"look-at","az":180,"alt":30,"fov":90}.
         - {"type":"highlight-stars","stars":[이름…],"color":[r,g,b,a]} 별들을 표시합니다. 별은 12개 이하, color 는 0~1 사이 값 4개(생략 가능).
         - {"type":"draw-line","from":이름,"to":이름,"lineColor":[r,g,b,a]} 두 별 사이에 선을 긋습니다. 별자리 모양을 보여 줄 때 씁니다.
         - {"type":"toggle-constellation","constellationLines":불리언,"constellationLabels":불리언,"constellationImages":불리언} 별자리 선·이름·그림을 켜고 끕니다. 바꿀 것만 적습니다.
-        - {"type":"set-time","time":"2026-01-15T21:00:00+09:00"} 별지도 시각을 바꿉니다. 오프셋이 있는 ISO-8601 형식만 씁니다. "오늘 밤", "겨울철 저녁"처럼 시기가 중요한 질문에만 씁니다.
+        - {"type":"set-time","time":"2026-01-15T21:00:00+09:00","timeSpeed":배속} 별지도 시각을 바꿉니다. time 은 오프셋이 있는 ISO-8601 형식이나 "now"(지금 시각으로 되돌리기)만 씁니다. "오늘 밤", "겨울철 저녁"처럼 시기가 중요한 질문에만 씁니다. 해 질 녘·한밤중은 현재 시각과 계절로 어림한 ISO 시각을 씁니다.
+          timeSpeed 는 시간이 흐르는 빠르기(1 실시간, 0 멈춤, 600 은 1초에 10분, -3600~3600)로, 하늘이 도는 모습을 보여 달라고 할 때만 씁니다. time 과 timeSpeed 중 하나만 써도 됩니다. 예: "별이 움직이는 걸 보여줘" → {"type":"set-time","timeSpeed":600}, "다시 원래대로" → {"type":"set-time","time":"now","timeSpeed":1}.
         - {"type":"clear-overlays"} 앞서 그린 표시와 선을 지웁니다. 새 대상을 보여 주기 전에 맨 앞에 두면 좋습니다.
 
         [천체 이름 규칙]
@@ -71,7 +73,8 @@ object StarmapAiPrompt {
                 "type" to "array",
                 "items" to mapOf(
                     "anyOf" to listOf(
-                        obj(listOf("type", "target"), mapOf("type" to constType("camera-move"), "target" to STRING, "duration" to NUMBER)),
+                        obj(listOf("type", "target"), mapOf("type" to constType("camera-move"), "target" to STRING, "duration" to NUMBER, "fov" to NUMBER)),
+                        obj(listOf("type", "az", "alt"), mapOf("type" to constType("look-at"), "az" to NUMBER, "alt" to NUMBER, "fov" to NUMBER)),
                         obj(listOf("type", "stars"), mapOf("type" to constType("highlight-stars"), "stars" to mapOf("type" to "array", "items" to STRING), "color" to COLOR)),
                         obj(listOf("type", "from", "to"), mapOf("type" to constType("draw-line"), "from" to STRING, "to" to STRING, "lineColor" to COLOR)),
                         obj(listOf("type"), mapOf(
@@ -80,7 +83,7 @@ object StarmapAiPrompt {
                             "constellationLabels" to BOOLEAN,
                             "constellationImages" to BOOLEAN,
                         )),
-                        obj(listOf("type", "time"), mapOf("type" to constType("set-time"), "time" to STRING)),
+                        obj(listOf("type"), mapOf("type" to constType("set-time"), "time" to STRING, "timeSpeed" to NUMBER)),
                         obj(listOf("type"), mapOf("type" to constType("clear-overlays"))),
                     )
                 ),

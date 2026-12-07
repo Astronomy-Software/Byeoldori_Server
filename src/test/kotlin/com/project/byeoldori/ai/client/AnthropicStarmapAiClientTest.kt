@@ -11,6 +11,7 @@ import com.anthropic.models.messages.Message
 import com.anthropic.models.messages.MessageCreateParams
 import com.fasterxml.jackson.databind.JsonNode
 import com.project.byeoldori.ai.config.StarmapAiProperties
+import com.project.byeoldori.ai.service.StarmapStepSanitizer
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -52,6 +53,9 @@ class AnthropicStarmapAiClientTest {
         assertThat(system.size()).isEqualTo(2)
         assertThat(system[0]["text"].asText()).isEqualTo(StarmapAiPrompt.SYSTEM)
         assertThat(system[0]["cache_control"]["type"].asText()).isEqualTo("ephemeral")
+        // 허용한 동작은 모두 프롬프트에 안내되어 있다
+        StarmapStepSanitizer.ALLOWED_TYPES.forEach { assertThat(StarmapAiPrompt.SYSTEM).contains("\"type\":\"$it\"") }
+        assertThat(StarmapAiPrompt.SYSTEM).contains("\"time\":\"now\"", "timeSpeed", "\"fov\"")
         assertThat(system[1].has("cache_control")).isFalse()
         assertThat(system[1]["text"].asText()).contains("2026-12-06T21:00:00+09:00")
 
@@ -63,13 +67,21 @@ class AnthropicStarmapAiClientTest {
         assertThat(schema["required"].map { it.asText() }).containsExactly("answer", "steps")
         val variants = schema["properties"]["steps"]["items"]["anyOf"]
         assertThat(variants.map { it["properties"]["type"]["const"].asText() })
-            .containsExactly("camera-move", "highlight-stars", "draw-line", "toggle-constellation", "set-time", "clear-overlays")
+            .containsExactly("camera-move", "look-at", "highlight-stars", "draw-line", "toggle-constellation", "set-time", "clear-overlays")
+            .containsExactlyInAnyOrderElementsOf(StarmapStepSanitizer.ALLOWED_TYPES)
         variants.forEach { assertThat(it["additionalProperties"].asBoolean()).isFalse() }
         // 엔진(EduStep) 필드 이름
-        assertThat(variants[2]["properties"].has("lineColor")).isTrue()
-        assertThat(variants[3]["properties"].fieldNames().asSequence().toList())
+        assertThat(variants[0]["properties"].fieldNames().asSequence().toList())
+            .containsExactlyInAnyOrder("type", "target", "duration", "fov")
+        assertThat(variants[1]["required"].map { it.asText() }).containsExactly("type", "az", "alt")
+        assertThat(variants[1]["properties"].has("fov")).isTrue()
+        assertThat(variants[3]["properties"].has("lineColor")).isTrue()
+        assertThat(variants[4]["properties"].fieldNames().asSequence().toList())
             .containsExactlyInAnyOrder("type", "constellationLines", "constellationLabels", "constellationImages")
-        assertThat(variants[4]["required"].map { it.asText() }).containsExactly("type", "time")
+        // set-time 은 time·timeSpeed 중 하나만 있어도 된다(둘 다 없으면 서버가 버린다)
+        assertThat(variants[5]["required"].map { it.asText() }).containsExactly("type")
+        assertThat(variants[5]["properties"].fieldNames().asSequence().toList())
+            .containsExactlyInAnyOrder("type", "time", "timeSpeed")
     }
 
     @Test
