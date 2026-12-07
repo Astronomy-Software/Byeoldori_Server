@@ -13,8 +13,11 @@ import org.slf4j.LoggerFactory
 import org.springframework.cache.annotation.CacheEvict
 import org.springframework.cache.annotation.Cacheable
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import com.project.byeoldori.forecast.utils.forecasts.ForecastTimeUtil
+import java.time.Duration
 import java.time.LocalDateTime
 
 @Service
@@ -22,20 +25,29 @@ class MidCombinedForecastService(
     private val midForecastParser: MidForecastParser,
     private val midTempForecastParser: MidTempForecastParser,
     private val combinedForecastRepository: MidCombinedForecastRepository,
-    private val weatherData: WeatherData
+    private val weatherData: WeatherData,
+    // 저장 단계만 묶는 트랜잭션(없으면 트랜잭션 없이 저장 — 단위 테스트용)
+    transactionManager: PlatformTransactionManager? = null,
 ) {
 
     private val logger = LoggerFactory.getLogger(this::class.java)
+    private val saveTx: TransactionTemplate? = transactionManager?.let { TransactionTemplate(it) }
+    // 기상청 요청 하나를 기다리는 상한(테스트에서 줄인다)
+    internal var kmaCallTimeout: Duration = KMA_CALL_TIMEOUT
 
+    /**
+     * 기상청 호출 두 건은 트랜잭션 밖에서 시간 상한을 두고 기다리고, 저장만 짧은 트랜잭션으로 묶는다.
+     * 예전에는 메서드 전체가 트랜잭션이라 기상청이 느리면 DB 커넥션을 최대 약 2분 쥐었다.
+     * 저장이 커밋된 뒤 메서드가 끝나므로 캐시도 커밋 뒤에 비워진다(커밋 전에 비우면 옛 값이 다시 캐시될 수 있었다).
+     */
     @CacheEvict(value = ["midForecast"], allEntries = true)
-    @Transactional
     fun fetchAndSaveFromApi(): String {
         // 최근 24시간 발표분(06시·18시 중 직전 것이 항상 포함)을 받는다. 두 발표분이 함께 와도 저장은 (tmFc, tmEf, siRegId) upsert 이고
         // 조회는 tmEf 별 최신 발표만 쓰므로 그대로 된다.
         val (tmfc1, tmfc2) = ForecastTimeUtil.getMidForecastTmfcWindow()
-        val landResponse = weatherData.fetchMidLandForecast(tmfc1, tmfc2).block()
+        val landResponse = weatherData.fetchMidLandForecast(tmfc1, tmfc2).block(kmaCallTimeout)
             ?: throw InternalServerException("기상청 중기 육상 예보 API 호출에 실패했습니다.")
-        val tempResponse = weatherData.fetchMidTemperatureForecast(tmfc1, tmfc2).block()
+        val tempResponse = weatherData.fetchMidTemperatureForecast(tmfc1, tmfc2).block(kmaCallTimeout)
             ?: throw InternalServerException("기상청 중기 기온 예보 API 호출에 실패했습니다.")
 
         val landList = midForecastParser.parse(landResponse)
@@ -46,7 +58,8 @@ class MidCombinedForecastService(
         check(combinedList.isNotEmpty()) {
             "중기 예보 병합 결과가 비어 있습니다. (육상 ${landList.size}행, 기온 ${tempList.size}행, 육상 regId: ${landList.map { it.regId }.distinct().take(5)})"
         }
-        saveAll(combinedList)
+        // saveAll 을 this 로 부르면(자기 호출) @Transactional 이 적용되지 않으므로 템플릿으로 묶는다
+        if (saveTx != null) saveTx.executeWithoutResult { saveAll(combinedList) } else saveAll(combinedList)
 
         return "기상청 API에서 데이터 수집 후 병합 및 저장 완료 (${combinedList.size}건)"
     }
@@ -147,6 +160,11 @@ class MidCombinedForecastService(
         return combinedForecastRepository.findBySiRegIdOrderByTmEfAscTmFcDesc(siRegId)
             .distinctBy { it.tmEf }
             .map { toDto(it) }
+    }
+
+    companion object {
+        // 기상청 요청 하나의 상한: 연결 10초 + 응답 60초(WebClientConfig) + 여유 5초. 넘기면 예외 → 스케줄러가 재시도한다.
+        val KMA_CALL_TIMEOUT: Duration = Duration.ofSeconds(75)
     }
 
     private fun toDto(forecast: MidCombinedForecast) = MidCombinedForecastDTO(

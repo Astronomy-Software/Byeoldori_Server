@@ -11,15 +11,19 @@ import org.slf4j.LoggerFactory
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
 import org.springframework.scheduling.annotation.Scheduled
+import jakarta.annotation.PreDestroy
 import org.springframework.stereotype.Component
+import reactor.core.Disposable
+import reactor.core.Disposables
 import reactor.core.publisher.Mono
+import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
+import java.time.Duration
 import java.time.LocalDateTime
-import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.schedule
+import java.util.concurrent.atomic.AtomicReference
 
 @Component
 class GridForecastScheduler(
@@ -43,6 +47,10 @@ class GridForecastScheduler(
 
     // 태그별로 재시도까지 다 쓰고 실패한 주기가 연속 몇 번인지(성공하면 0).
     private val failedCycles = ConcurrentHashMap<String, AtomicInteger>()
+
+    // 예약된 재시도(종료할 때 한 번에 취소). 재시도를 기다리는 스케줄러는 테스트에서 가상 시간으로 바꾼다.
+    private val pendingRetries: Disposable.Composite = Disposables.composite()
+    internal var retryScheduler: Scheduler = Schedulers.boundedElastic()
 
     // 서버 시작 시 실황/초단기/단기 데이터 즉시 로드 (메모리 초기화)
     // 배포마다 기상청에서 전부 다시 받지 않도록, Redis 스냅샷이 같은 발표(tmfc)면 그것을 올리고 기상청 호출을 건너뛴다.
@@ -248,13 +256,31 @@ class GridForecastScheduler(
         }
         val delay = retryDelayMillis(currentAttempt, error)
         logger.info("[$tag][$currentAttempt] ${delay / 1000}초 후 재시도 예정")
-        Timer().schedule(delay) {
-            if (generation == currentGeneration(tag)) {
-                runAttempt(tag, currentAttempt + 1, generation, fetchFunction)
-            }
-        }
+        // 예전에는 재시도마다 new Timer() 로 non-daemon 스레드를 새로 만들었고, 종료할 때 취소하지 않아 컨텍스트가 닫힌 뒤에도 돌 수 있었다.
+        // boundedElastic 에서 기다린다(중기 수집은 기상청 응답을 동기로 기다리므로 parallel 스케줄러에서는 block 이 막힌다).
+        val pending = AtomicReference<Disposable>()
+        val task = Mono.delay(Duration.ofMillis(delay), retryScheduler).subscribe(
+            {
+                pending.get()?.let { pendingRetries.remove(it) }
+                if (generation == currentGeneration(tag)) {
+                    runAttempt(tag, currentAttempt + 1, generation, fetchFunction)
+                }
+            },
+            { e -> logger.warn("[$tag][$currentAttempt] 재시도 예약 실패: ${e.message}") }
+        )
+        pending.set(task)
+        pendingRetries.add(task)
+        if (task.isDisposed) pendingRetries.remove(task)  // 지연이 0 이라 이미 끝났으면 바로 뺀다
         return true
     }
+
+    /** 종료할 때 예약된 재시도를 취소한다(닫히는 커넥션 풀·Redis 를 쓰지 않게). */
+    @PreDestroy
+    fun cancelPendingRetries() {
+        pendingRetries.dispose()
+    }
+
+    internal fun pendingRetryCount(): Int = pendingRetries.size()
 
     /**
      * 기상청에 연결조차 못 한 실패(연결 거부·시간 초과·회로 차단)는 간격을 지수적으로 늘린다(기본 60s → 120s → 240s …, 상한 30분).
