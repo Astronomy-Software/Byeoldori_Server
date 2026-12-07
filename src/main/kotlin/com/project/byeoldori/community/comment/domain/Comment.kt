@@ -12,7 +12,8 @@ import org.hibernate.annotations.OnDeleteAction
 // 바뀐 컬럼만 UPDATE 한다 — 댓글 수정·삭제가 옛 좋아요 수로 덮어쓰지 않도록
 @DynamicUpdate
 @Entity
-@Table(name = "comment")
+// 댓글 목록(where post_id = ? order by created_at, id)용 인덱스. V10 마이그레이션과 이름·컬럼을 맞춘다
+@Table(name = "comment", indexes = [Index(name = "idx_comment_post_created", columnList = "post_id,created_at")])
 class Comment(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     val id: Long? = null,

@@ -11,10 +11,15 @@ import org.hibernate.annotations.DynamicUpdate
 // 바뀐 컬럼만 UPDATE 한다 — 글 수정이 트랜잭션 시작 때 읽은 조회수·좋아요·댓글 수로 덮어쓰지 않도록
 @DynamicUpdate
 @Entity
-// 게시판·홈 목록(where type = ? order by created_at desc)용 인덱스. V8 마이그레이션과 이름·컬럼을 맞춘다
+// 게시판·홈 목록(where type = ? order by created_at|view_count|like_count desc)용 인덱스.
+// V8(최신순)·V10(조회순·좋아요순) 마이그레이션과 이름·컬럼을 맞춘다
 @Table(
     name = "community",
-    indexes = [Index(name = "idx_community_type_created", columnList = "type,created_at")]
+    indexes = [
+        Index(name = "idx_community_type_created", columnList = "type,created_at"),
+        Index(name = "idx_community_type_view", columnList = "type,view_count"),
+        Index(name = "idx_community_type_like", columnList = "type,like_count"),
+    ]
 )
 class CommunityPost(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
