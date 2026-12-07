@@ -267,11 +267,11 @@ class UserService(
         passwordResetTokenRepo.deleteAllByUserId(user.id)
         val resetToken = passwordResetTokenRepo.save(PasswordResetToken(user = user))
 
-        emailService.sendPasswordResetLink(
-            to = user.email,
-            name = user.name,
-            token = resetToken.id
-        )
+        // 메일은 토큰이 커밋된 뒤에 보낸다(SMTP 대기 동안 DB 커넥션을 쥐지 않고, 커밋이 실패하면 쓸 수 없는 링크가 나가지 않게).
+        // 발송이 실패하면 예외는 그대로 호출부로 간다(토큰만 남고, 다시 요청하면 새 토큰으로 바뀐다).
+        val to = user.email
+        val name = user.name
+        runAfterCommit { emailService.sendPasswordResetLink(to = to, name = name, token = resetToken.id) }
     }
 
     @Transactional
@@ -286,9 +286,12 @@ class UserService(
         val token = passwordResetTokenRepo.findByIdAndUsedAtIsNull(req.token)
             .orElseThrow { InvalidInputException(ErrorCode.INVALID_TOKEN.message) }
         if (!token.isUsable()) throw InvalidInputException("재설정 링크가 만료되었습니다.")
+        // 같은 링크로 요청이 동시에 두 번 오면 둘 다 위 확인을 통과한다 → 조건부 UPDATE 로 먼저 쓴 한 건만 진행한다
+        if (passwordResetTokenRepo.consume(token.id, LocalDateTime.now()) == 0) {
+            throw InvalidInputException(ErrorCode.INVALID_TOKEN.message)
+        }
 
         token.user.passwordHash = passwordEncoder.encode(req.newPassword)
-        token.usedAt = java.time.LocalDateTime.now()
 
         refreshTokenRepo.deleteByUserId(token.user.id)
         cachedUserLookupService.evictByEmail(token.user.email)
@@ -382,6 +385,17 @@ class UserService(
 
         cachedUserLookupService.evictByEmail(originalEmail)
         deleteOwnProfileImageAfterCommit(profileImageUrl)
+    }
+
+    // 트랜잭션 안이면 커밋이 성공한 뒤에, 아니면 바로 실행한다
+    private fun runAfterCommit(action: () -> Unit) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+                override fun afterCommit() = action()
+            })
+        } else {
+            action()
+        }
     }
 
     // 탈퇴한 사용자의 프로필 사진(얼굴일 수 있는 PII)이 /files 공개 URL 로 계속 열리지 않게 실제 파일도 지운다.
@@ -668,7 +682,8 @@ class UserService(
         }
         refreshTokenRepo.save(RefreshToken(user = user, tokenHash = hash, expiresAt = exp))
 
-        user.lastLoginAt = LocalDateTime.now()
+        // 엔티티를 고치지 않고 이 컬럼만 UPDATE 한다(그사이 커밋된 비밀번호 재설정·탈퇴를 되돌리지 않게, UserRepository 참고)
+        userRepository.updateLastLoginAt(user.id, LocalDateTime.now())
         return AuthResponseDto.of(
             access, refresh,
             jwt.extractExpiration(access).atZone(zone).toInstant(),
