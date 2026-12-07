@@ -156,7 +156,7 @@ class JwtAuthenticationFilterTest {
         try {
             val req = MockHttpServletRequest("GET", "/users/me").apply {
                 remoteAddr = "127.0.0.1"
-                addHeader("X-Forwarded-For", "6.6.6.6, 203.0.113.9")
+                addHeader("X-Forwarded-For", "198.51.100.66, 203.0.113.9")
                 // refresh 토큰으로 인증 시도 → IP 를 남기는 거부 로그가 나온다(만료 토큰은 validateToken 이 조용히 거른다)
                 addHeader("Authorization", "Bearer ${jwt.generateRefreshToken("u@test.com")}")
             }
@@ -166,7 +166,7 @@ class JwtAuthenticationFilterTest {
         }
         val logs = appender.list.map { it.formattedMessage }
         assertThat(logs).anyMatch { it.contains("203.0.113.9") }
-        assertThat(logs).noneMatch { it.contains("6.6.6.6") }
+        assertThat(logs).noneMatch { it.contains("198.51.100.66") }
     }
 
     @Test
