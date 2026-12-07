@@ -19,6 +19,8 @@ import java.util.zip.CRC32
  *   1200만 화소를 넘거나, 디코딩할 수 없거나(CMYK 등), 재인코딩 자리(동시 2개)를 곧 얻지 못하면
  *   무손실로 지우고 Orientation 태그 하나만 남긴다(힙 보호).
  *   EOI 뒤에 붙은 데이터(MPF 보조 이미지 — 그 안에도 EXIF 가 있다 — 와 제조사 트레일러)는 버린다.
+ *   그래서 Ultra HDR 사진은 게인 맵(보조 이미지)이 빠져 SDR 로만 보인다(촬영 정보 제거를 우선한다).
+ *   마지막 EOI 만 빠진 파일은 EOI 를 붙여 받는다. JFXX(썸네일) APP0 확장은 버린다.
  * - PNG: eXIf·tEXt·zTXt·iTXt(XMP)·tIME 청크를 뺀다. eXIf 의 Orientation 은 그 태그 하나만 남긴다.
  * - WebP: EXIF·XMP 청크를 빼고 VP8X 플래그와 RIFF 크기를 고친다(애니메이션 포함, 재인코딩하지 않음).
  *   EXIF 에 Orientation 이 있으면 그 태그 하나만 든 EXIF 청크를 남긴다.
@@ -97,9 +99,13 @@ object ImageMetadataStripper {
 
     private fun isStandalone(marker: Int) = marker == 0x01 || marker in 0xD0..0xD7
 
-    /** 남길 세그먼트: APP0(JFIF), ICC 프로파일 APP2, APP14(Adobe 색 변환), 그리고 APPn·COM 이 아닌 모든 것(DQT·SOF·DHT·SOS…) */
+    /**
+     * 남길 세그먼트: 순수 JFIF APP0, ICC 프로파일 APP2, APP14(Adobe 색 변환), 그리고 APPn·COM 이 아닌 모든 것(DQT·SOF·DHT·SOS…).
+     * JFXX 등 다른 APP0 확장은 버린다(JFXX 는 압축 썸네일을 담을 수 있고, 그 썸네일 안에 EXIF 가 남을 수 있다).
+     */
     private fun keepJpegSegment(marker: Int, src: ByteArray, payload: Int, payloadLen: Int): Boolean = when (marker) {
-        0xE0, 0xEE -> true
+        0xE0 -> startsWith(src, payload, payloadLen, JFIF)
+        0xEE -> true
         0xE2 -> startsWith(src, payload, payloadLen, ICC_PROFILE)
         in 0xE1..0xEF, 0xFE -> false
         else -> true
@@ -139,7 +145,14 @@ object ImageMetadataStripper {
                     if (marker == 0xDA) { // SOS 뒤의 엔트로피 데이터는 다음 마커까지 그대로 복사
                         val start = pos
                         while (true) {
-                            require(pos + 1 < src.size) { "스캔 데이터가 끝나지 않음" }
+                            if (pos + 1 >= src.size) {
+                                // 마지막 EOI 만 빠진 파일(디코더들이 그대로 읽는다). 메타데이터 세그먼트는 SOS 앞에서 이미 걸렀으므로
+                                // 남은 스캔 데이터를 복사하고 EOI 를 붙인다. 끝에 홀로 남은 0xFF(마커 앞 바이트)는 버린다.
+                                val end = if (pos < src.size && u8(src, pos) == 0xFF) pos else src.size
+                                out.write(src, start, end - start)
+                                out.write(0xFF); out.write(0xD9)
+                                return out.toByteArray()
+                            }
                             if (u8(src, pos) != 0xFF) { pos++; continue }
                             val next = u8(src, pos + 1)
                             if (next == 0x00 || next in 0xD0..0xD7) { pos += 2; continue }
@@ -369,6 +382,7 @@ object ImageMetadataStripper {
 
     private val EXIF_HEADER = byteArrayOf(0x45, 0x78, 0x69, 0x66, 0x00, 0x00) // "Exif\0\0"
     private val ICC_PROFILE = "ICC_PROFILE".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0)
+    private val JFIF = "JFIF".toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0)
     private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
     private val GIF_KEEP_APPS = setOf("NETSCAPE2.0", "ANIMEXTS1.0")
 

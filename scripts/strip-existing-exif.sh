@@ -15,7 +15,8 @@
 #   bash scripts/strip-existing-exif.sh --apply --backup-dir ~/exif-backup-$(date +%Y%m%d)   # 실제로 바꿈
 #   APP_CONTAINER=app-green bash scripts/strip-existing-exif.sh                  # 컨테이너 직접 지정
 #
-# 종료 코드: 0 성공, 1 처리하지 못한 파일이 있음(백업은 꺼냄), 2 인자 오류, 3 컨테이너 없음, 4 백업 꺼내기 실패.
+# 종료 코드: 0 성공, 1 처리하지 못한 파일이 있음(백업은 꺼냄), 2 인자 오류, 3 컨테이너 없음, 4 임시 백업 만들기·꺼내기 실패.
+# 이미지 첨부(attach/ 의 jpg·jpeg·png·gif·webp, 내용이 이미지인 것)도 대상이다.
 # 바꾼 뒤 Cloudflare 캐시에 예전 파일이 남아 있을 수 있으므로 /files/* 캐시 비우기(purge)를 함께 한다.
 set -euo pipefail
 
@@ -54,7 +55,12 @@ fi
 args=("$BASE_DIR")
 TMP_BACKUP=""
 if [ "$APPLY" = 1 ]; then
-  TMP_BACKUP="/tmp/exif-backup-$(date +%Y%m%d%H%M%S)"
+  # 실행마다 겹치지 않는 컨테이너 임시 백업 폴더(mktemp -d). 동시에 두 번 돌려도 서로의 백업을 지우지 않는다
+  TMP_BACKUP="$("$DOCKER" exec "$container" mktemp -d /tmp/exif-backup.XXXXXXXX)" || TMP_BACKUP=""
+  case "$TMP_BACKUP" in
+    /tmp/exif-backup.?*) ;;
+    *) echo "컨테이너에 임시 백업 폴더를 만들지 못했다" >&2; exit 4 ;;
+  esac
   args+=(--apply "--backup-dir=$TMP_BACKUP")
 fi
 
@@ -68,16 +74,14 @@ rc=$?
 set -e
 
 if [ -n "$TMP_BACKUP" ]; then
-  # 원본을 하나도 바꾸지 않았으면 컨테이너에 백업 폴더가 없다
-  if "$DOCKER" exec "$container" test -d "$TMP_BACKUP"; then
-    mkdir -p "$(dirname "$HOST_BACKUP")"
-    if "$DOCKER" cp "$container:$TMP_BACKUP" "$HOST_BACKUP"; then
-      "$DOCKER" exec "$container" rm -rf -- "$TMP_BACKUP"
-      echo "원본 백업: $HOST_BACKUP"
-    else
-      echo "백업 꺼내기 실패 — 컨테이너의 $TMP_BACKUP 에 남아 있다(컨테이너를 다시 만들기 전에 직접 꺼낸다)" >&2
-      exit 4
-    fi
+  # 이 실행이 만든 폴더라 항상 있다(바꾼 파일이 없으면 비어 있다). 꺼내지 못하면 성공으로 끝내지 않는다
+  mkdir -p "$(dirname "$HOST_BACKUP")"
+  if "$DOCKER" cp "$container:$TMP_BACKUP" "$HOST_BACKUP"; then
+    "$DOCKER" exec "$container" rm -rf -- "$TMP_BACKUP"
+    echo "원본 백업: $HOST_BACKUP"
+  else
+    echo "백업 꺼내기 실패 — 컨테이너의 $TMP_BACKUP 에 남아 있다(컨테이너를 다시 만들기 전에 직접 꺼낸다)" >&2
+    exit 4
   fi
 fi
 exit "$rc"

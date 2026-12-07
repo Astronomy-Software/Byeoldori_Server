@@ -147,6 +147,8 @@ class LocalStorageService(
 
     override fun storeFile(file: MultipartFile): String {
         val ext = AttachmentPolicy.validateAndExt(file)
+        // 이미지 첨부는 촬영 정보를 지운 바이트(지울 수 없으면 여기서 400, 디스크에 남기지 않음)
+        val bytes = AttachmentPolicy.bytesToStore(file)
 
         // 리소스 핸들러는 /files/** → baseDir/ 로 서빙한다. 그러므로 디스크는 baseDir/attach/date 에
         // 저장하고 URL 은 publicBaseUrl/files/attach/date 로 반환해야 실제 접근 경로가 일치한다.
@@ -158,7 +160,7 @@ class LocalStorageService(
 
         val filename = UUID.randomUUID().toString().replace("-", "") + "." + ext
         val target = dir.resolve(filename)
-        file.inputStream.use { Files.copy(it, target, StandardCopyOption.REPLACE_EXISTING) }
+        Files.write(target, bytes)
 
         return listOf(publicBaseUrl.trimEnd('/'), "files", "attach", datePath, filename)
             .joinToString("/")

@@ -96,6 +96,8 @@ class CommentService(
         // 잠금 없이 읽으면 같은 댓글 DELETE 가 겹칠 때 둘 다 deleted=false 를 보고 comment_count 를 두 번 줄인다.
         // 댓글 행을 X 락으로 읽어 두 번째 요청은 앞 요청 커밋 뒤의 deleted=true 를 보게 한다.
         val c = commentRepo.findByIdForUpdate(commentId) ?: throw NotFoundException(ErrorCode.COMMENT_NOT_FOUND)
+        // 남의 작성 중(DRAFT) 교육글에 달린 댓글이면 글 불일치·권한(403)을 알려 주지 않고 404
+        c.post.id?.let { eduRepo.requireVisibleTo(it, requester) }
         validateCommentBelongsToPost(c, postId)
         // 관리자(ADMIN)는 운영 목적으로 남의 댓글도 삭제할 수 있다
         if (c.author.id != requester.id && !requester.roles.contains("ADMIN")) {
@@ -115,6 +117,8 @@ class CommentService(
             NotFoundException(ErrorCode.COMMENT_NOT_FOUND)
         }
 
+        // 남의 작성 중(DRAFT) 교육글에 달린 댓글이면 글 불일치·권한(403)·좋아요 수를 알려 주지 않고 404
+        comment.post.id?.let { eduRepo.requireVisibleTo(it, requester) }
         validateCommentBelongsToPost(comment, postId)
 
         if (comment.deleted) {

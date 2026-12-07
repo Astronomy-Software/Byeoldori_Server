@@ -122,7 +122,8 @@ class GcsStorageService(
         file.contentType?.let { builder.setContentType(it) }
         val blobInfo = builder.build()
 
-        file.inputStream.use { input -> storage.create(blobInfo, input.readBytes()) }
+        // 이미지 첨부는 촬영 정보를 지운 바이트로 올린다(지울 수 없으면 400)
+        storage.create(blobInfo, AttachmentPolicy.bytesToStore(file))
 
         return "${publicBaseUrl.trimEnd('/')}/$objectName"
     }

@@ -259,11 +259,35 @@ class ImageMetadataStripperTest {
         assertThatThrownBy { ImageMetadataStripper.stripForUpload(truncatedPng, "png") }
             .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
 
-        // GPS 가 든 EXIF 는 그대로인데 끝(EOI)이 잘린 JPEG — 원본을 저장하면 위치가 공개된다
-        val truncatedJpeg = jpegWith(encode(gradient(32, 32), "jpeg"), segment(0xE1, exifHeader + tiffWith(1, secret)))
-            .let { it.copyOfRange(0, it.size - 2) }
-        assertThatThrownBy { ImageMetadataStripper.stripForUpload(truncatedJpeg, "jpeg") }
+        // SOS 전에 끊긴 JPEG(세그먼트 길이가 파일 밖)
+        val cutHeader = jpegWith(encode(gradient(32, 32), "jpeg"), segment(0xE1, exifHeader + tiffWith(1, secret))).copyOfRange(0, 30)
+        assertThatThrownBy { ImageMetadataStripper.stripForUpload(cutHeader, "jpeg") }
             .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+    }
+
+    @Test
+    fun `JPEG - 마지막 EOI 만 빠진 파일은 메타데이터를 지우고 EOI 를 붙여 받는다`() {
+        val base = encode(gradient(32, 32), "jpeg")
+        val missingEoi = jpegWith(base, segment(0xE1, exifHeader + tiffWith(1, secret))).let { it.copyOfRange(0, it.size - 2) }
+
+        val out = ImageMetadataStripper.stripForUpload(missingEoi, "jpeg", 32, 32)
+
+        assertThat(out.containsBytes(secret)).isFalse()
+        assertThat(out.takeLast(2)).containsExactly(0xFF.toByte(), 0xD9.toByte())
+        assertThat(out).isEqualTo(base) // 원본(EOI 포함)과 같은 바이트가 된다
+    }
+
+    @Test
+    fun `JPEG - JFXX(썸네일) APP0 확장은 버리고 순수 JFIF APP0 는 남긴다`() {
+        val base = encode(gradient(32, 32), "jpeg")
+        // JFXX 확장(0x10 = JPEG 으로 압축된 썸네일) 안에 EXIF 가 든 썸네일이 있는 형태
+        val jfxx = segment(0xE0, "JFXX".toByteArray() + byteArrayOf(0, 0x10) + exifHeader + secret.toByteArray())
+        val out = ImageMetadataStripper.strip(jpegWith(base, jfxx), "jpeg", 32, 32)
+
+        assertThat(out.containsBytes(secret)).isFalse()
+        assertThat(out.containsBytes("JFXX")).isFalse()
+        assertThat(out.containsBytes("JFIF")).isTrue()
+        assertThat(out).isEqualTo(base)
     }
 
     @Test

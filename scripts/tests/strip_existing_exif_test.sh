@@ -16,7 +16,7 @@ case "$1" in
   exec)
     case "$*" in
       *" java "*) exit "${FAKE_JAVA_RC:-0}" ;;
-      *" test -d "*) [ -n "${FAKE_HAS_BACKUP:-}" ] && exit 0; exit 1 ;;
+      *" mktemp -d "*) [ -n "${FAKE_MKTEMP_FAIL:-}" ] && exit 1; n=$(cat "$FAKE_LOG/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_LOG/n"; echo "/tmp/exif-backup.Ab12Cd3$n" ;;
     esac ;;
   cp) [ -n "${FAKE_CP_FAIL:-}" ] && exit 1; mkdir -p "$3"; touch "$3/copied" ;;
 esac
@@ -56,25 +56,32 @@ rm -rf "$T"
 
 echo "[3] --apply --backup-dir: 컨테이너 임시 백업으로 실행하고 호스트로 꺼낸 뒤 지운다"
 setup app-blue
-FAKE_HAS_BACKUP=1 run_s --apply --backup-dir "$T/host-backup"
+run_s --apply --backup-dir "$T/host-backup"
 check "종료 코드 0" '[ "$RC" -eq 0 ]'
-check "--apply 와 컨테이너 임시 백업 폴더를 넘김" 'grep -q "^exec app-blue java .* /data/uploads --apply --backup-dir=/tmp/exif-backup-[0-9]*$" "$T/docker.log"'
+check "mktemp -d 로 만든 임시 백업 폴더를 넘김" 'grep -q "^exec app-blue mktemp -d /tmp/exif-backup.XXXXXXXX$" "$T/docker.log" && grep -q "^exec app-blue java .* /data/uploads --apply --backup-dir=/tmp/exif-backup.Ab12Cd31$" "$T/docker.log"'
 check "백업을 호스트로 꺼냄" '[ -f "$T/host-backup/copied" ]'
-check "컨테이너 안의 백업은 지움" 'grep -q "^exec app-blue rm -rf -- /tmp/exif-backup-" "$T/docker.log"'
+check "컨테이너 안의 백업은 지움" 'grep -q "^exec app-blue rm -rf -- /tmp/exif-backup.Ab12Cd31$" "$T/docker.log"'
 rm -rf "$T"
 
 echo "[4] 도구가 일부 파일을 처리하지 못하면(1) 백업은 꺼내고 종료 코드 1"
 setup app-blue
-FAKE_HAS_BACKUP=1 FAKE_JAVA_RC=1 run_s --apply --backup-dir "$T/host-backup"
+FAKE_JAVA_RC=1 run_s --apply --backup-dir "$T/host-backup"
 check "종료 코드 1" '[ "$RC" -eq 1 ]'
 check "백업을 호스트로 꺼냄" '[ -f "$T/host-backup/copied" ]'
 rm -rf "$T"
 
 echo "[5] 백업 꺼내기가 실패하면 컨테이너 백업을 지우지 않고 종료 코드 4"
 setup app-blue
-FAKE_HAS_BACKUP=1 FAKE_CP_FAIL=1 run_s --apply --backup-dir "$T/host-backup"
+FAKE_CP_FAIL=1 run_s --apply --backup-dir "$T/host-backup"
 check "종료 코드 4" '[ "$RC" -eq 4 ]'
 check "컨테이너 백업을 지우지 않음" '! grep -q "rm -rf" "$T/docker.log"'
+rm -rf "$T"
+
+echo "[5b] 컨테이너에 임시 백업 폴더를 만들지 못하면 도구를 실행하지 않고 4"
+setup app-blue
+FAKE_MKTEMP_FAIL=1 run_s --apply --backup-dir "$T/host-backup"
+check "종료 코드 4" '[ "$RC" -eq 4 ]'
+check "java 를 실행하지 않음" '! grep -q " java " "$T/docker.log"'
 rm -rf "$T"
 
 echo "[6] 비어 있지 않은 백업 폴더·모르는 인자는 거부하고, 앱 컨테이너가 없으면 실행하지 않는다"

@@ -175,6 +175,22 @@ class PublicReadPrivacyTest {
     }
 
     @Test
+    fun `작성 중으로 돌아간 교육글의 댓글은 글 작성자가 아니면 고치거나 지울 때 404 다(권한 403·글 불일치보다 먼저)`() {
+        val post = education(EducationStatus.DRAFT)
+        val mine = Comment(id = 7, post = post, author = other, content = "발행 때 단 댓글")
+        `when`(commentRepo.findById(7L)).thenReturn(Optional.of(mine))
+        `when`(commentRepo.findByIdForUpdate(7L)).thenReturn(mine)
+        val third = User(id = 3, email = "c@test.com", passwordHash = "x", name = "c", phone = "012", nickname = "셋")
+
+        assertThatThrownBy { writeCommentService.update(20, 7, other, "수정") }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { writeCommentService.update(20, 7, third, "수정") }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { writeCommentService.update(999, 7, third, "수정") }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { writeCommentService.delete(20, 7, other) }.isInstanceOf(NotFoundException::class.java)
+        assertThat(mine.content).isEqualTo("발행 때 단 댓글")
+        assertThat(mine.deleted).isFalse()
+    }
+
+    @Test
     fun `발행된 교육글은 타인도 좋아요를 누를 수 있다`() {
         val post = education(EducationStatus.PUBLISHED)
         `when`(postRepo.findByIdForUpdate(20L)).thenReturn(post)

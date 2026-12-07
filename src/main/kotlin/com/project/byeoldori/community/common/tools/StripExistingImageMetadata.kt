@@ -12,9 +12,10 @@ import javax.imageio.ImageIO
 import kotlin.system.exitProcess
 
 /**
- * 1회성 운영 도구: 메타데이터 제거를 넣기 전에 저장된 업로드 원본(baseDir/yyyy/MM/dd/<uuid>.<ext>)에서
- * EXIF(GPS 등)·XMP·주석을 지운다. 업로드 때와 같은 ImageMetadataStripper 를 쓴다.
- * 썸네일(thumbnails/)·첨부(attach/)·json 은 건드리지 않는다(썸네일은 처음부터 메타데이터 없이 만들어졌다).
+ * 1회성 운영 도구: 메타데이터 제거를 넣기 전에 저장된 업로드 원본(baseDir/yyyy/MM/dd/<uuid>.<ext>)과
+ * 이미지 첨부(baseDir/attach/yyyy/MM/dd/<32자>.<jpg|jpeg|png|gif|webp>)에서 EXIF(GPS 등)·XMP·주석을 지운다.
+ * 업로드 때와 같은 ImageMetadataStripper 를 쓴다. 첨부는 확장자가 아니라 내용(매직 넘버)으로 형식을 정하고,
+ * 이미지가 아니면 건드리지 않는다. 썸네일(thumbnails/)·json 과 문서 첨부는 건드리지 않는다.
  *
  * - 기본은 바뀔 파일 수만 세는 dry-run 이다.
  * - apply 는 백업 폴더가 반드시 있어야 하고, 바꾸기 전에 원본을 백업 폴더의 같은 상대경로로 복사한다.
@@ -26,6 +27,7 @@ import kotlin.system.exitProcess
 object ExistingImageMetadataCleaner {
 
     private val IMAGE_PATH = Regex("""^\d{4}/\d{2}/\d{2}/[0-9A-Fa-f-]{36}\.(jpeg|png|webp|gif)$""")
+    private val ATTACH_IMAGE_PATH = Regex("""^attach/\d{4}/\d{2}/\d{2}/[0-9A-Fa-f]{32}\.(jpg|jpeg|png|webp|gif)$""")
 
     data class Report(
         val scanned: Int,
@@ -58,7 +60,7 @@ object ExistingImageMetadataCleaner {
         val targets = Files.walk(base).use { s ->
             s.filter { !Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
                 .map { base.relativize(it).joinToString("/") }
-                .filter { IMAGE_PATH.matches(it) }
+                .filter { IMAGE_PATH.matches(it) || ATTACH_IMAGE_PATH.matches(it) }
                 .sorted()
                 .toList()
         }
@@ -68,7 +70,11 @@ object ExistingImageMetadataCleaner {
             try {
                 require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { "일반 파일이 아님" }
                 val bytes = Files.readAllBytes(file)
-                val format = rel.substringAfterLast('.')
+                val format = if (rel.startsWith("attach/")) sniff(bytes) else rel.substringAfterLast('.')
+                if (format == null) { // 이미지 확장자지만 내용이 이미지가 아닌 첨부
+                    unchanged++
+                    continue
+                }
                 val (w, h) = if (format == "jpeg") headerSize(file) else (0 to 0)
                 val cleaned = ImageMetadataStripper.strip(bytes, format, w, h)
                 if (cleaned.contentEquals(bytes)) {
@@ -89,6 +95,16 @@ object ExistingImageMetadataCleaner {
             }
         }
         return Report(scanned, changed, unchanged, failed, before, after, samples)
+    }
+
+    /** 내용으로 정한 이미지 형식(ImageMagicDetector 와 같은 규칙). 이미지가 아니면 null. */
+    internal fun sniff(b: ByteArray): String? {
+        if (b.size < 12) return null
+        if (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte()) return "jpeg"
+        if (b.copyOfRange(0, 8).contentEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))) return "png"
+        if (String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8") return "gif"
+        if (String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP") return "webp"
+        return null
     }
 
     private fun headerSize(file: Path): Pair<Int, Int> = try {
