@@ -114,6 +114,98 @@ class StarmapStepSanitizerTest {
     }
 
     @Test
+    fun `camera-move 의 fov 는 1~120도로 묶고 숫자가 아니면 뺀다`() {
+        val result = steps(
+            """[{"type":"camera-move","target":"Jupiter","fov":2.5},{"type":"camera-move","target":"Jupiter","fov":0},
+                {"type":"camera-move","target":"Jupiter","fov":500},{"type":"camera-move","target":"Jupiter","fov":"10"}]"""
+        )
+        assertThat(result.map { it.fov }).containsExactly(2.5, StarmapStepSanitizer.MIN_FOV, StarmapStepSanitizer.MAX_FOV, null)
+        assertThat(result).allMatch { it.target == "Jupiter" }
+    }
+
+    @Test
+    fun `look-at 은 방위각을 0~360 으로 돌려 맞추고 고도·시야를 범위로 묶는다`() {
+        val result = steps(
+            """[
+              {"type":"look-at","az":180,"alt":30,"fov":90},
+              {"type":"look-at","az":-90,"alt":120},
+              {"type":"look-at","az":720,"alt":-100,"fov":0.1},
+              {"type":"look-at","az":360.5,"alt":0,"fov":1000}
+            ]"""
+        )
+        assertThat(result).containsExactly(
+            StarmapStep(type = "look-at", az = 180.0, alt = 30.0, fov = 90.0),
+            StarmapStep(type = "look-at", az = 270.0, alt = 90.0),
+            StarmapStep(type = "look-at", az = 0.0, alt = -90.0, fov = StarmapStepSanitizer.MIN_FOV),
+            StarmapStep(type = "look-at", az = 0.5, alt = 0.0, fov = StarmapStepSanitizer.MAX_FOV),
+        )
+    }
+
+    @Test
+    fun `look-at 은 방위각이나 고도가 숫자로 없으면 버린다`() {
+        val result = steps(
+            """[{"type":"look-at","alt":30},{"type":"look-at","az":180},{"type":"look-at","az":"남","alt":30},
+                {"type":"look-at","az":180,"alt":null},{"type":"look-at","target":"Vega"}]"""
+        )
+        assertThat(result).isEmpty()
+    }
+
+    @Test
+    fun `방위각 정규화는 늘 0 이상 360 미만`() {
+        listOf(-1e-20, -0.0, 0.0, 359.999, 360.0, -360.0, 1e12, -1e12).forEach {
+            assertThat(StarmapStepSanitizer.normalizeAzimuth(it)).describedAs("$it").isGreaterThanOrEqualTo(0.0).isLessThan(360.0)
+        }
+        assertThat(StarmapStepSanitizer.normalizeAzimuth(-0.0)).isEqualTo(0.0)
+        assertThat(1.0 / StarmapStepSanitizer.normalizeAzimuth(-0.0)).isPositive() // -0.0 이 아니다
+    }
+
+    @Test
+    fun `set-time 은 now 프리셋과 시간 배속을 받고 배속은 ±3600 으로 묶는다`() {
+        val result = steps(
+            """[
+              {"type":"set-time","time":"now"},
+              {"type":"set-time","time":" NOW ","timeSpeed":1},
+              {"type":"set-time","timeSpeed":600},
+              {"type":"set-time","timeSpeed":99999},
+              {"type":"set-time","timeSpeed":-99999},
+              {"type":"set-time","timeSpeed":0},
+              {"type":"set-time","time":"2026-12-24T21:00:00+09:00","timeSpeed":60}
+            ]"""
+        )
+        assertThat(result).containsExactly(
+            StarmapStep(type = "set-time", time = "now"),
+            StarmapStep(type = "set-time", time = "now", timeSpeed = 1.0),
+            StarmapStep(type = "set-time", timeSpeed = 600.0),
+            StarmapStep(type = "set-time", timeSpeed = StarmapStepSanitizer.MAX_TIME_SPEED),
+            StarmapStep(type = "set-time", timeSpeed = -StarmapStepSanitizer.MAX_TIME_SPEED),
+            StarmapStep(type = "set-time", timeSpeed = 0.0),
+            StarmapStep(type = "set-time", time = "2026-12-24T12:00:00Z", timeSpeed = 60.0),
+        )
+    }
+
+    @Test
+    fun `set-time 은 엔진에 없는 프리셋·잘못된 시각·빈 동작을 버린다`() {
+        val result = steps(
+            """[
+              {"type":"set-time"},
+              {"type":"set-time","time":null},
+              {"type":"set-time","timeSpeed":"600"},
+              {"type":"set-time","time":"sunset"},
+              {"type":"set-time","time":"night","timeSpeed":60},
+              {"type":"set-time","time":"nowhere"},
+              {"type":"set-time","time":123,"timeSpeed":60}
+            ]"""
+        )
+        assertThat(result).isEmpty()
+    }
+
+    @Test
+    fun `새 동작이 섞여도 동작은 최대 개수까지`() {
+        val many = (1..20).joinToString(",") { """{"type":"look-at","az":$it,"alt":10}""" }
+        assertThat(steps("[$many]")).hasSize(12)
+    }
+
+    @Test
     fun `steps 가 배열이 아니면 빈 목록`() {
         assertThat(StarmapStepSanitizer.sanitize(null, 12)).isEmpty()
         assertThat(StarmapStepSanitizer.sanitize(mapper.readTree("""{"type":"clear-overlays"}""") as JsonNode, 12)).isEmpty()
