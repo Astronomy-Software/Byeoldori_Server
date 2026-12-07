@@ -49,7 +49,9 @@ class PostController(
         @RequestAttribute("currentUser", required = false) user: User?
     ): PageResponse<PostSummaryResponse> {
 
-        val sort = Sort.by(Sort.Direction.DESC, sortBy.property)
+        // 같은 값(조회수·좋아요 수·작성 시각)끼리는 id 내림차순으로 순서를 고정한다. 없으면 정렬 방식(인덱스·filesort)에 따라
+        // 동점 글의 순서가 바뀌어 페이지 경계에서 같은 글이 두 번 나오거나 빠진다. 인덱스 (type, 정렬 컬럼) 은 끝에 id 를 품는다
+        val sort = Sort.by(Sort.Order.desc(sortBy.property), Sort.Order.desc("id"))
         // page 가 음수이거나 너무 크면 400(PublicListLimits). size<1 이면 PageRequest.of 가 IllegalArgumentException(→500)을
         // 던지고, 상한이 없으면 ?size=100000 한 번에 전체 글과 부가 쿼리를 메모리에 올린다. size 는 범위를 보정한다.
         val pageable = PageRequest.of(PublicListLimits.page(page), size.coerceIn(1, 50), sort)

@@ -67,6 +67,20 @@ class ListPagingBoundsTest {
     }
 
     @Test
+    fun `게시글 목록 정렬은 고른 기준 내림차순 뒤에 id 내림차순으로 동점 순서를 고정한다`() {
+        val captured = Captured()
+        val controller = PostController(capturingMock<PostService>(captured), mock(LikeService::class.java), mock(com.project.byeoldori.community.post.service.PostViewCounter::class.java))
+
+        for (sortBy in PostSortBy.entries) {
+            controller.list(PostType.FREE, 0, 20, sortBy, null, PostSearchBy.TITLE, null)
+            assertThat(captured.pageable!!.sort.toList()).describedAs(sortBy.name).containsExactly(
+                org.springframework.data.domain.Sort.Order.desc(sortBy.property),
+                org.springframework.data.domain.Sort.Order.desc("id"),
+            )
+        }
+    }
+
+    @Test
     fun `댓글 목록 - 범위 밖 값은 보정되고 응답에도 보정값이 실린다`() {
         val captured = Captured()
         val service = CommentService(
