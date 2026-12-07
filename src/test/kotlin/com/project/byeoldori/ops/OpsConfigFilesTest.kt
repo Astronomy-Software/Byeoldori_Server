@@ -278,7 +278,7 @@ class OpsConfigFilesTest {
         assertThat(images.values).allSatisfy { image ->
             assertThat(image).doesNotEndWith(":latest").contains(":")
         }
-        assertThat(images).containsEntry("grafana", "grafana/grafana-oss:13.0.14")
+        assertThat(images).containsEntry("grafana", "grafana/grafana:13.0.14")
             .containsEntry("loki", "grafana/loki:3.7.3")
             .containsEntry("alloy", "grafana/alloy:v1.17.1")
             .containsEntry("prometheus", "prom/prometheus:v3.13.1")
