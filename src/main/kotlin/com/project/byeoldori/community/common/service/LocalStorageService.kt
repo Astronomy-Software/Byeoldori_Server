@@ -2,6 +2,7 @@ package com.project.byeoldori.community.common.service
 
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.common.util.ImageHeaderReader
+import com.project.byeoldori.community.common.util.ImageMetadataStripper
 import com.project.byeoldori.community.common.util.ImageMagicDetector
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -61,10 +62,8 @@ class LocalStorageService(
         val filename = "$uuid.$sniff"
         val target = dir.resolve(filename)
 
-        // MultipartFile 스트림은 한 번 읽으면 소진되므로, 위에서 read한 후 다시 InputStream을 열어야 함
-        file.inputStream.use { input ->
-            Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
-        }
+        // 원본은 /files/** 로 누구나 받을 수 있으므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 뒤 저장한다
+        Files.write(target, ImageMetadataStripper.sanitizeOrOriginal(file.bytes, sniff, width, height))
 
         // 7) 썸네일 생성 (400x400, JPEG, EXIF 스트리핑)
         //    이름은 원본과 같은 uuid → thumbnailUrlOf 로 찾고 deleteImageByUrl 로 함께 지운다

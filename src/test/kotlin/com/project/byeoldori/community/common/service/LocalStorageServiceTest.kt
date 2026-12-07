@@ -91,6 +91,20 @@ class LocalStorageServiceTest {
     }
 
     @Test
+    fun `저장한 원본에는 EXIF 가 남지 않고, 회전은 픽셀에 적용되어 있다`() {
+        val src = jpegWithOrientation6()
+        assertThat(String(src.bytes, Charsets.ISO_8859_1)).contains("Exif")
+
+        val url = service().storeImage(src)
+
+        val stored = Files.readAllBytes(dir.resolve(url.removePrefix("$base/files/")))
+        assertThat(String(stored, Charsets.ISO_8859_1)).doesNotContain("Exif")
+        val img = ImageIO.read(stored.inputStream())
+        assertThat(img.width).isEqualTo(600)
+        assertThat(img.height).isEqualTo(800)
+    }
+
+    @Test
     fun `우리 스토리지 URL 만 자기 URL 로 보고 외부·경로 탈출 URL 은 거부한다`() {
         val storage = service()
         val own = storage.storeImage(png())
