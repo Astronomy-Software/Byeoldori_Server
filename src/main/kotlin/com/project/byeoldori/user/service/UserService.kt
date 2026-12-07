@@ -216,7 +216,7 @@ class UserService(
 
         if (!stored.isActive()) throw UnauthorizedException("리프레시 토큰이 만료되었거나 폐기되었습니다.")
 
-        val newAccess = jwt.generateAccessToken(email)
+        val newAccess = jwt.generateAccessToken(email, user.tokenVersion)
         val newRefresh = jwt.generateRefreshToken(email)
 
         stored.tokenHash = TokenHasher.sha256Hex(newRefresh)
@@ -241,7 +241,7 @@ class UserService(
             .orElse(null)
             ?.takeIf { it.user.id == user.id && it.isActive() }
             ?: throw UnauthorizedException("리프레시 토큰이 일치하지 않습니다.")
-        val newAccess = jwt.generateAccessToken(email)
+        val newAccess = jwt.generateAccessToken(email, user.tokenVersion)
         return AuthResponseDto.of(
             newAccess, successor,
             jwt.extractExpiration(newAccess).atZone(zone).toInstant(),
@@ -249,7 +249,9 @@ class UserService(
         )
     }
 
-    // refreshToken 이 있으면 그 기기의 세션만 끝내고, 없으면(토큰을 보내지 않는 클라이언트) 모든 세션을 끝낸다
+    // refreshToken 이 있으면 그 기기의 세션만 끝내고, 없으면(토큰을 보내지 않는 클라이언트) 모든 세션을 끝낸다.
+    // 어느 쪽이든 토큰 버전을 올려 지금까지 발급된 access 토큰을 끊는다. 다른 기기는 다음 요청에서 401 을 받고
+    // 자기 refresh 로 새 access 토큰을 받는다(세션이 남아 있으므로 로그아웃되지 않는다).
     @Transactional
     fun logout(refreshToken: String? = null) {
         val user = currentUserResolver.getUser()
@@ -258,6 +260,7 @@ class UserService(
         } else {
             refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, TokenHasher.sha256Hex(refreshToken))
         }
+        userRepository.bumpTokenVersion(user.id)
         cachedUserLookupService.evictByEmail(user.email)
     }
 
@@ -302,6 +305,8 @@ class UserService(
         token.user.passwordHash = passwordEncoder.encode(req.newPassword)
 
         refreshTokenRepo.deleteByUserId(token.user.id)
+        // 재설정 전에 발급된 access 토큰(다른 사람이 쓰던 것 포함)도 바로 끊는다
+        userRepository.bumpTokenVersion(token.user.id)
         cachedUserLookupService.evictByEmail(token.user.email)
     }
 
@@ -324,6 +329,7 @@ class UserService(
 
         user.passwordHash = passwordEncoder.encode(req.newPassword)
         refreshTokenRepo.deleteByUserId(user.id)
+        userRepository.bumpTokenVersion(user.id)
         cachedUserLookupService.evictByEmail(user.email)
     }
 
@@ -391,6 +397,7 @@ class UserService(
         user.emailVerified = false
         user.deletedAt = LocalDateTime.now()
         userRepository.save(user)
+        userRepository.bumpTokenVersion(user.id)
 
         cachedUserLookupService.evictByEmail(originalEmail)
         // 남은 글의 작성자 닉네임이 사라진다 — 비로그인 목록 캐시에 옛 닉네임이 남지 않게 한다
@@ -668,7 +675,7 @@ class UserService(
     }
 
     private fun issueTokensAndGetResponse(user: User): AuthResponseDto {
-        val access = jwt.generateAccessToken(user.email)
+        val access = jwt.generateAccessToken(user.email, user.tokenVersion)
         val refresh = jwt.generateRefreshToken(user.email)
         val hash = TokenHasher.sha256Hex(refresh)
         val exp = jwt.extractExpiration(refresh)

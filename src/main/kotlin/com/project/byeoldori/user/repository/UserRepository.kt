@@ -67,4 +67,12 @@ interface UserRepository : JpaRepository<User, Long> {
         @Param("phone") phone: String,
         @Param("nickname") nickname: String?,
     ): Int
+
+    /**
+     * 토큰 버전을 1 올려 이 사용자에게 이미 발급된 access 토큰을 모두 무효로 만든다(JwtAuthenticationFilter 가 tv 클레임과 비교).
+     * 원자적 UPDATE 라 동시에 올려도 값이 되돌아가지 않는다. 같은 트랜잭션에서 바꾼 엔티티 값은 먼저 flush 한다.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE users SET token_version = token_version + 1 WHERE id = :id", nativeQuery = true)
+    fun bumpTokenVersion(@Param("id") id: Long): Int
 }

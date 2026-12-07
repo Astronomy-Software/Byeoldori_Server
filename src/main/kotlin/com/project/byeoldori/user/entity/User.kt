@@ -1,5 +1,6 @@
 package com.project.byeoldori.user.entity
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.annotation.JsonProperty.Access
 import com.project.byeoldori.common.jpa.BaseTimeEntity
@@ -60,7 +61,15 @@ class User(
     var roles: MutableSet<String> = mutableSetOf("USER"),
 
     @Column(nullable = true)
-    var deletedAt: LocalDateTime? = null
+    var deletedAt: LocalDateTime? = null,
+
+    // access 토큰의 tv 클레임과 비교하는 값. 로그아웃·비밀번호 변경·재설정·탈퇴 때 1 씩 올려 이미 발급된 access 토큰을 끊는다.
+    // UserRepository.bumpTokenVersion(원자적 UPDATE)으로만 바꾼다. updatable=false 라 엔티티 저장(dirty check)은 이 값을
+    // 쓰지 않는다 — 같은 행을 먼저 읽은 다른 요청(닉네임 변경 등)이 나중에 저장하면서 올린 값을 되돌리지 못하게.
+    // 벌크 UPDATE 라 낙관적 잠금 version 도 올리지 않는다(다른 요청의 저장을 409 로 만들지 않음).
+    @Column(name = "token_version", nullable = false, updatable = false)
+    @JsonIgnore
+    var tokenVersion: Int = 0,
 ) : BaseTimeEntity() {
     // 낙관적 잠금(V11). 같은 계정을 두 요청이 읽고 고치면(탈퇴 중 닉네임 변경, 비밀번호 재설정 중 소셜 연결 등)
     // 나중에 커밋하는 쪽이 앞의 변경을 조용히 덮지 않고 충돌(409)로 끝난다. 벌크 UPDATE(로그인 시각 등)는 올리지 않는다.

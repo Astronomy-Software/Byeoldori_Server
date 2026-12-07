@@ -41,8 +41,9 @@ class JwtUtil(
         false
     }
 
-    fun generateAccessToken(email: String): String =
-        buildToken(email, accessExpMs, "access")
+    /** tokenVersion 은 발급 시점의 users.token_version. 필터가 현재 값과 다르면 거부한다(로그아웃·비밀번호 변경 뒤 끊기). */
+    fun generateAccessToken(email: String, tokenVersion: Int = 0): String =
+        buildToken(email, accessExpMs, "access", tokenVersion)
 
     fun generateRefreshToken(email: String): String =
         buildToken(email, refreshExpMs, "refresh")
@@ -57,13 +58,17 @@ class JwtUtil(
         return LocalDateTime.ofInstant(exp.toInstant(), zoneId)
     }
 
+    /** access 토큰의 tv 클레임. 이 클레임을 넣기 전에 발급된 토큰은 0 으로 본다(배포 직후 기존 세션이 그대로 쓰이게). */
+    fun extractTokenVersion(token: String): Int =
+        (parser().parseClaimsJws(token).body[TOKEN_VERSION_CLAIM] as? Number)?.toInt() ?: 0
+
     fun isTokenType(token: String, expected: String): Boolean {
         val typ = Jwts.parserBuilder().setSigningKey(key).build()
             .parseClaimsJws(token).body["typ"] as? String
         return typ == expected
     }
 
-    private fun buildToken(email: String, ttlMs: Long, typ: String): String {
+    private fun buildToken(email: String, ttlMs: Long, typ: String, tokenVersion: Int? = null): String {
         val now = LocalDateTime.now(zoneId)
         val exp = now.plus(Duration.ofMillis(ttlMs))
         val nowDate = Date.from(now.atZone(zoneId).toInstant())
@@ -71,13 +76,18 @@ class JwtUtil(
 
         // jti: iat/exp 는 초 단위라 같은 초에 만든 토큰이 바이트까지 같아진다.
         // 고유값을 넣어 회전 직후 옛 refresh 재사용 거부·세션별 token_hash UNIQUE 가 항상 성립하게 한다.
-        return Jwts.builder()
+        val builder = Jwts.builder()
             .setId(UUID.randomUUID().toString())
             .setSubject(email)
             .setIssuedAt(nowDate)
             .setExpiration(expDate)
             .claim("typ", typ) // "access" | "refresh"
-            .signWith(key, SignatureAlgorithm.HS256)
-            .compact()
+        // refresh 는 DB 의 세션 행으로 폐기하므로 버전을 넣지 않는다
+        tokenVersion?.let { builder.claim(TOKEN_VERSION_CLAIM, it) }
+        return builder.signWith(key, SignatureAlgorithm.HS256).compact()
+    }
+
+    companion object {
+        const val TOKEN_VERSION_CLAIM = "tv"
     }
 }

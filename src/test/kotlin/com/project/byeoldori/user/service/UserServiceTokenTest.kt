@@ -235,6 +235,27 @@ class UserServiceTokenTest {
     }
 
     @Test
+    fun `로그인·재발급한 access 토큰에는 지금의 토큰 버전이 들어간다`() {
+        me.tokenVersion = 3
+        val auth = login()
+        assertThat(jwt.extractTokenVersion(auth.accessToken)).isEqualTo(3)
+
+        me.tokenVersion = 4 // 다른 기기에서 로그아웃해 버전이 올라간 뒤의 재발급
+        assertThat(jwt.extractTokenVersion(service.reissue(auth.refreshToken).accessToken)).isEqualTo(4)
+        me.tokenVersion = 0
+    }
+
+    @Test
+    fun `로그아웃은 한 기기든 전체든 토큰 버전을 올린다`() {
+        val pc = login()
+        service.logout(pc.refreshToken)
+        verify(userRepository).bumpTokenVersion(42)
+
+        service.logout(null)
+        verify(userRepository, org.mockito.Mockito.times(2)).bumpTokenVersion(42)
+    }
+
+    @Test
     fun `같은 초에 두 번 발급해도 refresh 토큰이 서로 다르다(jti)`() {
         assertThat(jwt.generateRefreshToken("a@b.c")).isNotEqualTo(jwt.generateRefreshToken("a@b.c"))
     }

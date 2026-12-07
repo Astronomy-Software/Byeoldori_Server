@@ -55,8 +55,15 @@ class JwtAuthenticationFilter(
                         rejection = "유효하지 않은 토큰입니다."
                     } else {
                     val userEmail = jwtUtil.extractEmail(token)
-                    cachedUserLookupService.findByEmail(userEmail)
-                        ?.takeIf { it.deletedAt == null }
+                    val found = cachedUserLookupService.findByEmail(userEmail)?.takeIf { it.deletedAt == null }
+                    // 로그아웃·비밀번호 변경·재설정 뒤에는 users.token_version 이 올라가 그 전에 발급된 access 토큰을 거부한다.
+                    // 401 을 받은 클라이언트는 refresh 로 다시 받는다(그 기기 세션이 살아 있으면 새 버전으로, 끊겼으면 로그아웃).
+                    // 사용자 조회는 요청마다 DB 를 보므로(CachedUserLookupService) 올린 값이 바로 반영된다.
+                    if (found != null && jwtUtil.extractTokenVersion(token) != found.tokenVersion) {
+                        logger.info("토큰 버전이 달라 access 토큰을 거부 - userId: ${found.id}")
+                        rejection = "유효하지 않은 토큰입니다."
+                    }
+                    found?.takeIf { rejection == null }
                         ?.let { user ->
                             val authorities = user.roles.map { SimpleGrantedAuthority("ROLE_$it") }
                             val authentication = UsernamePasswordAuthenticationToken(
