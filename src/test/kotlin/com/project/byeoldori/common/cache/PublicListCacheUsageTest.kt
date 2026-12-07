@@ -1,6 +1,5 @@
 package com.project.byeoldori.common.cache
 
-import com.fasterxml.jackson.core.type.TypeReference
 import com.project.byeoldori.community.common.domain.PostSearchBy
 import com.project.byeoldori.community.common.domain.PostSortBy
 import com.project.byeoldori.community.common.domain.PostType
@@ -23,6 +22,7 @@ import com.project.byeoldori.observationsites.entity.ObservationSite
 import com.project.byeoldori.observationsites.repository.ObservationSiteRepository
 import com.project.byeoldori.observationsites.repository.UserSavedSiteRepository
 import com.project.byeoldori.observationsites.service.ObservationSiteService
+import com.project.byeoldori.support.RecordingListCache
 import com.project.byeoldori.user.entity.User
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -37,18 +37,7 @@ import org.springframework.data.domain.Pageable
 /** 어느 요청이 공개 목록 캐시를 쓰고(비로그인·검색어 없음·앞쪽 페이지, 관측지 목록) 어느 변경이 무엇을 비우는지. */
 class PublicListCacheUsageTest {
 
-    /** 호출을 기록하고 늘 loader 를 부르는 캐시 */
-    private class RecordingCache : PublicListCache {
-        val lookups = mutableListOf<Pair<String, String>>()
-        val invalidated = mutableListOf<String>()
-        override fun <T : Any> getOrLoad(ns: String, variant: String, type: TypeReference<T>, loader: () -> T): T {
-            lookups += ns to variant
-            return loader()
-        }
-        override fun invalidate(ns: String) { invalidated += ns }
-    }
-
-    private val cache = RecordingCache()
+    private val cache = RecordingListCache()
     private val user = User(id = 1, email = "c@test.com", passwordHash = "x", name = "c", phone = "010")
 
     private var serviceCalls = 0
@@ -58,15 +47,39 @@ class PublicListCacheUsageTest {
     }
     private val controller = PostController(postService, mock(LikeService::class.java), mock(PostViewCounter::class.java), cache)
 
-    private fun list(user: User? = null, keyword: String? = null, page: Int = 0, sortBy: PostSortBy = PostSortBy.LATEST) =
-        controller.list(PostType.FREE, page, 20, sortBy, keyword, PostSearchBy.TITLE, user)
+    private fun list(
+        user: User? = null, keyword: String? = null, page: Int = 0, sortBy: PostSortBy = PostSortBy.LATEST, type: PostType = PostType.FREE,
+    ) = controller.list(type, page, 20, sortBy, keyword, PostSearchBy.TITLE, user)
+
+    private val latestKey = "createdAt.DESC.cs.NATIVE,id.DESC.cs.NATIVE"
 
     @Test
-    fun `비로그인·검색어 없는 앞쪽 페이지만 캐시를 쓰고, 키는 타입·정렬·페이지·크기`() {
+    fun `비로그인·검색어 없는 앞쪽 페이지만 캐시를 쓰고, 키는 타입·페이지·크기·전체 정렬(방향·대소문자·null 순서)`() {
         list(sortBy = PostSortBy.VIEWS, page = 2)
         list(keyword = "   ")  // 공백뿐인 검색어는 검색이 아니다(서비스와 같은 판정)
-        assertThat(cache.lookups).containsExactly("community:FREE" to "VIEWS:2:20", "community:FREE" to "LATEST:0:20")
-        assertThat(serviceCalls).isEqualTo(2)
+        list(type = PostType.REVIEW)
+        assertThat(cache.lookups).containsExactly(
+            "community:FREE" to "2:20:viewCount.DESC.cs.NATIVE,id.DESC.cs.NATIVE",
+            "community:FREE" to "0:20:$latestKey",
+            "community:REVIEW" to "0:20:$latestKey",
+        )
+        assertThat(serviceCalls).isEqualTo(3)
+    }
+
+    @Test
+    fun `교육글 목록은 작성 중 전환이 공개 여부를 바꾸므로 비로그인이어도 캐시하지 않는다`() {
+        list(type = PostType.EDUCATION)
+        assertThat(cache.lookups).isEmpty()
+        assertThat(serviceCalls).isEqualTo(1)
+    }
+
+    @Test
+    fun `정렬 키는 대소문자 무시·null 순서가 다르면 달라진다`() {
+        val base = org.springframework.data.domain.Sort.Order.asc("name")
+        val keys = listOf(base, base.ignoreCase(), base.nullsFirst(), base.nullsLast(), org.springframework.data.domain.Sort.Order.desc("name"))
+            .map { PublicListCache.sortKey(org.springframework.data.domain.Sort.by(it)) }
+        assertThat(keys).doesNotHaveDuplicates()
+        assertThat(PublicListCache.sortKey(org.springframework.data.domain.Sort.unsorted())).isEqualTo("unsorted")
     }
 
     @Test
@@ -87,7 +100,9 @@ class PublicListCacheUsageTest {
 
         val res = siteController.getAll(PageRequest.of(0, 500, org.springframework.data.domain.Sort.by("password")), 0)
         assertThat(res.content.single().name).isEqualTo("별마로")
-        assertThat(cache.lookups.single()).isEqualTo("sites" to "0:100:name.ASC")
+        assertThat(cache.lookups.single()).isEqualTo("sites" to "0:100:name.ASC.cs.NATIVE")
+        siteController.getAll(PageRequest.of(0, 20, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Order.asc("name").ignoreCase())), 0)
+        assertThat(cache.lookups[1]).isEqualTo("sites" to "0:20:name.ASC.ic.NATIVE")
 
         val siteRepo = mock(ObservationSiteRepository::class.java)
         val site = ObservationSite(id = 5, name = "천문대", latitude = 37.0, longitude = 127.0)
@@ -122,5 +137,21 @@ class PublicListCacheUsageTest {
         likeService.toggleAndCount(10, user)   // 실제로 늘었다
         likeService.toggleAndCount(10, user)   // 겹친 요청이라 바뀐 행 없음
         assertThat(cache.invalidated).containsExactly("community:REVIEW")
+    }
+
+    @Test
+    fun `교육글 좋아요는 캐시가 없으므로 비우지 않는다`() {
+        val postRepo = mock(CommunityPostRepository::class.java)
+        val likeRepo = mock(LikeRepository::class.java)
+        `when`(postRepo.findByIdForUpdate(11L)).thenReturn(CommunityPost(id = 11, author = user, type = PostType.EDUCATION, title = "t", content = "c"))
+        `when`(likeRepo.insertIgnore(anyLong(), anyLong())).thenReturn(1)
+        val eduRepo = mock(EducationPostRepository::class.java)
+        `when`(eduRepo.findById(11L)).thenReturn(java.util.Optional.empty())
+        LikeService(
+            likeRepo, mock(CommentRepository::class.java), postRepo, mock(CommentLikeRepository::class.java),
+            mock(NotificationService::class.java), mock(org.springframework.data.redis.core.StringRedisTemplate::class.java),
+            eduRepo, cache,
+        ).toggleAndCount(11, user)
+        assertThat(cache.invalidated).isEmpty()
     }
 }

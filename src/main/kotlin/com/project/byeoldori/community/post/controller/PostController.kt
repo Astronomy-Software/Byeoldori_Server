@@ -67,8 +67,9 @@ class PostController(
 
         // 비로그인·검색어 없는 목록은 모두 같은 응답(좋아요 false, 프로필 사진 없음)이라 30초 캐시한다(PublicListCache).
         // 로그인 응답은 사람마다 다르므로 캐시하지 않는다
-        if (user == null && keyword.isNullOrBlank() && pageable.pageNumber < CACHED_PAGES) {
-            val variant = "${sortBy.name}:${pageable.pageNumber}:${pageable.pageSize}"
+        // 교육글 목록은 작성 중(DRAFT) 전환이 공개 여부를 바꾸므로 캐시하지 않는다(PublicListCache.CACHED_POST_TYPES)
+        if (user == null && keyword.isNullOrBlank() && pageable.pageNumber < CACHED_PAGES && type in PublicListCache.CACHED_POST_TYPES) {
+            val variant = "${pageable.pageNumber}:${pageable.pageSize}:" + PublicListCache.sortKey(pageable.sort)
             return listCache.getOrLoad(PublicListCache.communityNs(type), variant, SUMMARY_PAGE) {
                 service.list(type, pageable, searchBy, null, null)
             }

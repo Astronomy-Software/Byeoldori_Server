@@ -19,14 +19,14 @@ object LexicalPlainText {
 
     /** Lexical JSON 이면 텍스트 노드를 이어 붙인 평문 앞 [limit]자, 아니면(평문·깨진 JSON) 원문 앞 [limit]자. */
     fun summarize(content: String, limit: Int): String {
-        if (!content.trimStart().startsWith("{")) return content.take(limit)
+        if (!content.trimStart().startsWith("{")) return content.clip(limit)
         return try {
             when (val r = extract(content, limit)) {
-                NotLexical -> content.take(limit)
+                NotLexical -> content.clip(limit)
                 is Text -> r.value
             }
         } catch (e: Exception) {
-            content.take(limit)
+            content.clip(limit)
         }
     }
 
@@ -45,10 +45,10 @@ object LexicalPlainText {
         if (!maybeTruncated) return summarize(head, limit)
         // 공백만 있으면 그 뒤에 '{' 가 오는지 알 수 없다
         if (head.isBlank() || head.length <= limit) return null
-        if (!head.trimStart().startsWith("{")) return head.take(limit)
+        if (!head.trimStart().startsWith("{")) return head.clip(limit)
         return try {
             when (val r = extract(head, limit)) {
-                NotLexical -> head.take(limit)
+                NotLexical -> head.clip(limit)
                 is Text -> if (r.stoppedEarly) r.value else null
             }
         } catch (e: Exception) {
@@ -79,7 +79,17 @@ object LexicalPlainText {
                 }
             }
         }
-        return Text(normalize(sb).take(limit), stoppedEarly)
+        return Text(normalize(sb).clip(limit), stoppedEarly)
+    }
+
+    /**
+     * 앞 [limit]자(UTF-16 단위)를 자르되 이모지 같은 서로게이트 쌍을 가르지 않는다(마지막이 짝 잃은 앞쪽 서로게이트면 뺀다).
+     * 갈린 반쪽 글자는 Redis(UTF-8) 캐시를 거치면 ? 로 바뀌어, 캐시 적중과 미스의 요약이 달라졌다.
+     */
+    internal fun String.clip(limit: Int): String {
+        if (length <= limit) return this
+        val end = if (limit > 0 && Character.isHighSurrogate(this[limit - 1])) limit - 1 else limit
+        return substring(0, end)
     }
 
     private fun normalize(sb: CharSequence): String = sb.toString().replace(WHITESPACE, " ").trim()

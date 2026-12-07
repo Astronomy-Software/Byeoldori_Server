@@ -46,4 +46,16 @@ class LexicalPlainTextTest {
         val many = (1..5000).map { paragraph(text("문단$it")) }.toTypedArray()
         assertThat(LexicalPlainText.summarize(root(*many), 10)).isEqualTo("문단1 문단2 문단")
     }
+
+    @Test
+    fun `요약은 이모지(서로게이트 쌍)를 반으로 자르지 않는다`() {
+        val plain = "a".repeat(29) + "🌟별"
+        assertThat(LexicalPlainText.summarize(plain, 30)).isEqualTo("a".repeat(29))
+        assertThat(LexicalPlainText.summarize(root(paragraph(text("b".repeat(29) + "🔭망원경"))), 30)).isEqualTo("b".repeat(29))
+        // 자르는 자리가 쌍 뒤면 그대로 둔다
+        assertThat(LexicalPlainText.summarize("a".repeat(28) + "🌟별", 30)).isEqualTo("a".repeat(28) + "🌟")
+        // 앞부분 요약도 같은 규칙
+        val head = "a".repeat(29) + "🌟" + "c".repeat(5000)
+        assertThat(LexicalPlainText.summarizeHead(head, true, 30)).isEqualTo("a".repeat(29))
+    }
 }

@@ -70,7 +70,7 @@ class LikeService(
         if (delta != 0) {
             postRepository.addLikeCount(postId, delta.toLong())
             // 비로그인 목록 캐시의 좋아요 수(좋아요순 정렬 포함)를 커밋 뒤에 비운다
-            listCache.invalidate(PublicListCache.communityNs(post.type))
+            if (post.type in PublicListCache.CACHED_POST_TYPES) listCache.invalidate(PublicListCache.communityNs(post.type))
         }
 
         val likeCount: Long = postRepository.findLikeCountById(postId) ?: 0

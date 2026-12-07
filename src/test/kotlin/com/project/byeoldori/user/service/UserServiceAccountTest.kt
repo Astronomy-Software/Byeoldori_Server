@@ -49,6 +49,7 @@ class UserServiceAccountTest {
     private val passwordResetTokenRepo = mock(PasswordResetTokenRepository::class.java)
     private val emailService = mock(EmailService::class.java)
     private val accountDataPurgeService = mock(AccountDataPurgeService::class.java)
+    private val listCache = com.project.byeoldori.support.RecordingListCache()
 
     private val service = UserService(
         publicBaseUrl = "http://localhost:8080/files",
@@ -68,6 +69,7 @@ class UserServiceAccountTest {
         accountDataPurgeService = accountDataPurgeService,
         oauthWebClient = mock(WebClient::class.java),
         transactionManager = NoopTransactionManager(),
+        listCache = listCache,
     )
 
     private fun user(id: Long = 7, email: String = "star@gmail.com", nickname: String? = "별지기") =
@@ -118,6 +120,24 @@ class UserServiceAccountTest {
 
         assertThat(me.birthdate).isNull()
         assertThat(me.phone).isEqualTo("01011112222")
+    }
+
+    @Test
+    fun `닉네임을 바꾸면 비로그인 목록 캐시(후기·자유)를 비우고, 같은 닉네임이면 비우지 않는다`() {
+        val me = user()
+        `when`(currentUserResolver.getUser()).thenReturn(me)
+
+        service.updateMe(UserUpdateRequestDto(nickname = "별지기", phone = "01000000000"))
+        assertThat(listCache.invalidated).isEmpty()
+        service.updateMe(UserUpdateRequestDto(nickname = "새별"))
+        assertThat(listCache.invalidated).containsExactlyInAnyOrder("community:REVIEW", "community:FREE")
+    }
+
+    @Test
+    fun `탈퇴하면 남은 글의 닉네임이 사라지므로 비로그인 목록 캐시를 비운다`() {
+        `when`(currentUserResolver.getUser()).thenReturn(user())
+        service.deleteAccount()
+        assertThat(listCache.invalidated).containsExactlyInAnyOrder("community:REVIEW", "community:FREE")
     }
 
     @Test

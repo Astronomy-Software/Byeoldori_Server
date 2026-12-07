@@ -49,7 +49,7 @@ class ObservationSiteController(
         page?.let { PublicListLimits.page(it) }
         val safe = sanitize(pageable)
         // 사용자와 무관한 응답이라 30초 캐시한다. 관측지 등록·수정·삭제와 후기 작성·수정·삭제(평균 점수) 때 비운다
-        val variant = "${safe.pageNumber}:${safe.pageSize}:" + safe.sort.joinToString(",") { "${it.property}.${it.direction}" }
+        val variant = "${safe.pageNumber}:${safe.pageSize}:" + PublicListCache.sortKey(safe.sort)
         return listCache.getOrLoad(PublicListCache.SITES_NS, variant, SITE_PAGE) {
             siteService.getAllSites(safe).toPageResponse()
         }

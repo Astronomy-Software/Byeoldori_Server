@@ -45,10 +45,10 @@ class PostService(
 ) {
     /**
      * 비로그인 공개 목록 캐시(PublicListCache)를 커밋 뒤에 비운다. 후기는 관측지 목록의 평균 점수에도 들어가 관측지 목록도 비운다.
-     * 조회수·댓글 수는 비우지 않는다(TTL 30초 동안 늦게 보임).
+     * 교육글 목록은 캐시하지 않는다. 조회수·댓글 수는 비우지 않는다(TTL 30초 동안 늦게 보임).
      */
     private fun invalidateLists(type: PostType) {
-        listCache.invalidate(PublicListCache.communityNs(type))
+        if (type in PublicListCache.CACHED_POST_TYPES) listCache.invalidate(PublicListCache.communityNs(type))
         if (type == PostType.REVIEW) listCache.invalidate(PublicListCache.SITES_NS)
     }
 
@@ -564,8 +564,6 @@ class PostService(
 
         // 엔티티 필드를 바꾸지 않고(옛 값으로 행 전체를 다시 쓰는 것 방지) 원자적 UPDATE 로 다시 계산한다
         eduRepo.recalculateRating(postId)
-        // 교육글 목록의 점수(averageScore)가 바뀐다
-        invalidateLists(PostType.EDUCATION)
     }
 
     /**

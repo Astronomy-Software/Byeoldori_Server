@@ -33,16 +33,17 @@ interface CommunityPostRepository : JpaRepository<CommunityPost, Long> {
     fun findTopVisibleByType(@Param("type") type: PostType, pageable: Pageable): List<PostListRow>
 
     // FULLTEXT 검색 (MATCH-AGAINST, Boolean Mode) — native query는 Sort 미지원, ORDER BY 직접 명시.
+    // 같은 작성 시각끼리는 id 내림차순으로 고정해 페이지 경계에서 글이 겹치거나 빠지지 않게 한다(게시판 목록과 같은 규칙).
     // 글 id 만 고르고(본문을 읽지 않음) 요약 행은 findRowsByIds 로 읽는다
     @Query(
-        value = "SELECT id FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC",
+        value = "SELECT id FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC, id DESC",
         countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(title) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE,
         nativeQuery = true
     )
     fun searchByTitle(@Param("type") type: String, @Param("keyword") keyword: String, pageable: Pageable): Page<Long>
 
     @Query(
-        value = "SELECT id FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC",
+        value = "SELECT id FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE + " ORDER BY created_at DESC, id DESC",
         countQuery = "SELECT COUNT(*) FROM community WHERE type = :type AND MATCH(content) AGAINST (:keyword IN BOOLEAN MODE) AND " + NATIVE_VISIBLE,
         nativeQuery = true
     )
