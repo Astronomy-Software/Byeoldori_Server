@@ -103,6 +103,57 @@ class GlobalExceptionHandlerTest {
         assertThat(res.body?.message).doesNotContain("Duplicate", "UK2ty")
     }
 
+    private fun captureLogs(block: () -> Unit): List<String> {
+        val logger = org.slf4j.LoggerFactory.getLogger(GlobalExceptionHandler::class.java) as ch.qos.logback.classic.Logger
+        val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try { block() } finally { logger.detachAppender(appender) }
+        return appender.list.map { it.formattedMessage }
+    }
+
+    @Test
+    fun `DB 제약 위반 로그에는 이메일·닉네임 값이 남지 않고 SQLState·오류 코드·키 이름은 남는다`() {
+        val cause = java.sql.SQLIntegrityConstraintViolationException(
+            "Duplicate entry 'foo@bar.com' for key 'users.email'", "23000", 1062
+        )
+        val e = DataIntegrityViolationException("could not execute statement", cause)
+
+        val logs = captureLogs { handler.handleDataIntegrity(e, MockHttpServletRequest("POST", "/auth/signup")) }
+
+        assertThat(logs).hasSize(1)
+        assertThat(logs[0]).doesNotContain("foo@bar.com").contains("23000", "1062", "users.email", "Duplicate entry '***'")
+    }
+
+    @Test
+    fun `DB 오류 메시지의 값 가리기 - 따옴표가 든 값, 잘못된 문자 값, H2 VALUES 목록`() {
+        assertThat(GlobalExceptionHandler.maskSqlValues("Duplicate entry 'a'b@c' for key 'users.nickname'"))
+            .isEqualTo("Duplicate entry '***' for key 'users.nickname'")
+        assertThat(GlobalExceptionHandler.maskSqlValues("Incorrect string value: '\\xF0\\x9F' for column 'nickname' at row 1"))
+            .isEqualTo("Incorrect string value: '***' for column 'nickname' at row 1")
+        assertThat(GlobalExceptionHandler.maskSqlValues("Unique index violation: \"PUBLIC.UK ON PUBLIC.USERS(EMAIL) VALUES ( /* 1 */ 'x@y.com' )\""))
+            .doesNotContain("x@y.com")
+        assertThat(GlobalExceptionHandler.maskSqlValues("Data too long for column 'content' at row 1"))
+            .isEqualTo("Data too long for column 'content' at row 1")
+        assertThat(GlobalExceptionHandler.maskSqlValues(null)).isNull()
+    }
+
+    class SizeParam(@field:jakarta.validation.constraints.Max(100) val size: Int)
+
+    @Test
+    fun `파라미터 검증 실패는 원문 대신 필드 이름과 고정 문구를 준다`() {
+        val violations = jakarta.validation.Validation.buildDefaultValidatorFactory().use { it.validator.validate(SizeParam(1000)) }
+        val e = jakarta.validation.ConstraintViolationException("list.size: 100 이하여야 합니다", violations)
+        assertThat(resolver.resolveMethod(e)?.name).isEqualTo("handleConstraintViolation")
+
+        val res = handler.handleConstraintViolation(e)
+
+        assertThat(res.statusCode).isEqualTo(HttpStatus.BAD_REQUEST)
+        assertThat(res.body?.message).isEqualTo("'size' 값이 올바르지 않습니다.")
+
+        val noField = handler.handleConstraintViolation(jakarta.validation.ConstraintViolationException("raw text", emptySet()))
+        assertThat(noField.body?.message).isEqualTo("요청 값이 올바르지 않습니다.")
+    }
+
     @Test
     fun `multipart 파트 누락·깨진 multipart 는 400, 용량 초과는 그대로 413`() {
         val missingPart = MissingServletRequestPartException("file")

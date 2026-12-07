@@ -48,10 +48,17 @@ class GlobalExceptionHandler {
         return ResponseEntity.status(e.statusCode).body(ApiResponse.fail(message = msg))
     }
 
-    // 쿼리, 파라미터 예외 처리
+    // 쿼리, 파라미터 예외 처리.
+    // 원본 메시지("list.size: 100 이하여야 합니다")에는 메서드 이름과 보낸 값이 섞이므로 필드 이름과 고정 문구만 준다.
     @ExceptionHandler(jakarta.validation.ConstraintViolationException::class)
-    fun handleConstraintViolation(e: jakarta.validation.ConstraintViolationException): ResponseEntity<ApiResponse<Unit>> =
-        ResponseEntity.badRequest().body(ApiResponse.fail(e.message ?: "요청 값이 올바르지 않습니다."))
+    fun handleConstraintViolation(e: jakarta.validation.ConstraintViolationException): ResponseEntity<ApiResponse<Unit>> {
+        val field = e.constraintViolations.orEmpty().firstNotNullOfOrNull { v ->
+            v.propertyPath?.lastOrNull()?.name?.takeIf { SAFE_FIELD_NAME.matches(it) }
+        }
+        log.warn("Constraint violation -> field={}, count={}", field, e.constraintViolations?.size ?: 0)
+        val message = if (field != null) "'$field' 값이 올바르지 않습니다." else "요청 값이 올바르지 않습니다."
+        return ResponseEntity.badRequest().body(ApiResponse.fail(message))
+    }
 
     // 400 계열 에러(파라미터/헤더/multipart 파트 누락, 타임 불일치, JSON 파싱, 깨진 multipart)
     // MaxUploadSizeExceededException 은 MultipartException 하위지만 더 구체적인 아래 핸들러(413)가 우선한다.
@@ -135,9 +142,17 @@ class GlobalExceptionHandler {
 
     // UNIQUE·FK·컬럼 길이 등 DB 제약 위반 → 409. DTO 검증을 빠져나간 경우의 보조 수단이다.
     // 제약 이름·SQL 같은 내부 정보는 로그에만 남기고 클라이언트에는 고정 메시지를 준다.
+    // MySQL 원문("Duplicate entry 'a@b.com' for key 'users.email'")에는 이메일·닉네임 같은 입력값이 들어 있으므로
+    // 로그에는 SQLState·오류 코드·제약 이름과 값을 가린 메시지만 남긴다.
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun handleDataIntegrity(e: DataIntegrityViolationException, req: HttpServletRequest): ResponseEntity<ApiResponse<Unit>> {
-        log.warn("Data integrity violation at {} -> {}", req.requestURI, e.mostSpecificCause.message)
+        val sql = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<java.sql.SQLException>().firstOrNull()
+        val constraint = generateSequence<Throwable>(e) { it.cause }
+            .filterIsInstance<org.hibernate.exception.ConstraintViolationException>().firstOrNull()?.constraintName
+        log.warn(
+            "Data integrity violation at {} -> sqlState={}, errorCode={}, constraint={}, detail={}",
+            req.requestURI, sql?.sqlState, sql?.errorCode, constraint, maskSqlValues(e.mostSpecificCause.message)
+        )
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(ApiResponse.fail(message = "요청을 처리할 수 없습니다. 입력값이 이미 사용 중이거나 허용 범위를 벗어났습니다."))
     }
@@ -149,6 +164,24 @@ class GlobalExceptionHandler {
         log.warn("Concurrent update conflict at {} -> {}", req.requestURI, e.javaClass.simpleName)
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(ApiResponse.fail(message = "다른 요청과 겹쳐 처리하지 못했습니다. 잠시 후 다시 시도해주세요."))
+    }
+
+    companion object {
+        private val SAFE_FIELD_NAME = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+        // MySQL: Duplicate entry '<값>' for key '<키>' — 값 안에 따옴표가 있어도 마지막 " for key" 까지 가린다
+        private val DUPLICATE_VALUE = Regex("(?s)Duplicate entry '.*' for key")
+        // MySQL: Incorrect string value: '\xF0...' for column — 값 일부가 들어 있다
+        private val INCORRECT_VALUE = Regex("(?i)(value: )'[^']*'")
+        // H2 등: ... VALUES ( /* 1 */ 'a@b.com' ) — 제약 위반 행의 값
+        private val VALUES_LIST = Regex("(?is)VALUES\\s*\\(.*\\)")
+
+        /** DB 오류 메시지에서 사용자가 넣은 값을 가린다. 키·컬럼 이름 같은 스키마 정보는 남긴다. */
+        internal fun maskSqlValues(message: String?): String? = message
+            ?.replace(DUPLICATE_VALUE, "Duplicate entry '***' for key")
+            ?.replace(INCORRECT_VALUE, "$1'***'")
+            ?.replace(VALUES_LIST, "VALUES (***)")
+            ?.take(300)
     }
 
     // 위에서 처리하지 못한 모든 예외를 처리하는 최후의 보루
