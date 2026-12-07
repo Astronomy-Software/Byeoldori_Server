@@ -30,7 +30,7 @@ object StarmapAiPrompt {
         - {"type":"draw-line","from":이름,"to":이름,"lineColor":[r,g,b,a]} 두 별 사이에 선을 긋습니다. 별자리 모양을 보여 줄 때 씁니다.
         - {"type":"toggle-constellation","constellationLines":불리언,"constellationLabels":불리언,"constellationImages":불리언} 별자리 선·이름·그림을 켜고 끕니다. 바꿀 것만 적습니다.
         - {"type":"set-time","time":"2026-01-15T21:00:00+09:00","timeSpeed":배속} 별지도 시각을 바꿉니다. time 은 오프셋이 있는 ISO-8601 형식이나 "now"(지금 시각으로 되돌리기)만 씁니다. "오늘 밤", "겨울철 저녁"처럼 시기가 중요한 질문에만 씁니다. 해 질 녘·한밤중은 현재 시각과 계절로 어림한 ISO 시각을 씁니다.
-          timeSpeed 는 시간이 흐르는 빠르기(1 실시간, 0 멈춤, 600 은 1초에 10분, -3600~3600)로, 하늘이 도는 모습을 보여 달라고 할 때만 씁니다. time 과 timeSpeed 중 하나만 써도 됩니다. 예: "별이 움직이는 걸 보여줘" → {"type":"set-time","timeSpeed":600}, "다시 원래대로" → {"type":"set-time","time":"now","timeSpeed":1}.
+          timeSpeed 는 시간이 흐르는 빠르기(1 실시간, 0 멈춤, 600 은 1초에 10분, -3600~3600)로, 하늘이 도는 모습을 보여 달라고 할 때만 씁니다. time 과 timeSpeed 중 하나는 반드시 넣고, 둘 다 없는 set-time 은 만들지 않습니다. 예: "별이 움직이는 걸 보여줘" → {"type":"set-time","timeSpeed":600}, "다시 원래대로" → {"type":"set-time","time":"now","timeSpeed":1}.
         - {"type":"clear-overlays"} 앞서 그린 표시와 선을 지웁니다. 새 대상을 보여 주기 전에 맨 앞에 두면 좋습니다.
 
         [천체 이름 규칙]
@@ -63,6 +63,7 @@ object StarmapAiPrompt {
     private val NUMBER = mapOf("type" to "number")
     private val BOOLEAN = mapOf("type" to "boolean")
     private val COLOR = mapOf("type" to "array", "items" to NUMBER)
+    private val SET_TIME_PROPERTIES = mapOf("type" to constType("set-time"), "time" to STRING, "timeSpeed" to NUMBER)
 
     /** 구조화 출력(output_config.format) 스키마. 숫자 범위·길이 제한은 지원되지 않으므로 서버가 [StarmapStepSanitizer] 로 다시 거른다. */
     val RESPONSE_SCHEMA: Map<String, Any> = obj(
@@ -83,7 +84,10 @@ object StarmapAiPrompt {
                             "constellationLabels" to BOOLEAN,
                             "constellationImages" to BOOLEAN,
                         )),
-                        obj(listOf("type"), mapOf("type" to constType("set-time"), "time" to STRING, "timeSpeed" to NUMBER)),
+                        // set-time 은 time·timeSpeed 중 하나는 있어야 한다. 스키마 부분집합에 minProperties 가 없으므로
+                        // 필수 항목만 다른 두 갈래로 나눠 빈 {"type":"set-time"} 을 막는다.
+                        obj(listOf("type", "time"), SET_TIME_PROPERTIES),
+                        obj(listOf("type", "timeSpeed"), SET_TIME_PROPERTIES),
                         obj(listOf("type"), mapOf("type" to constType("clear-overlays"))),
                     )
                 ),

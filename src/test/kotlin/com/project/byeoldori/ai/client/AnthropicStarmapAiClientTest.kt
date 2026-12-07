@@ -67,8 +67,9 @@ class AnthropicStarmapAiClientTest {
         assertThat(schema["required"].map { it.asText() }).containsExactly("answer", "steps")
         val variants = schema["properties"]["steps"]["items"]["anyOf"]
         assertThat(variants.map { it["properties"]["type"]["const"].asText() })
-            .containsExactly("camera-move", "look-at", "highlight-stars", "draw-line", "toggle-constellation", "set-time", "clear-overlays")
-            .containsExactlyInAnyOrderElementsOf(StarmapStepSanitizer.ALLOWED_TYPES)
+            .containsExactly("camera-move", "look-at", "highlight-stars", "draw-line", "toggle-constellation", "set-time", "set-time", "clear-overlays")
+        assertThat(variants.map { it["properties"]["type"]["const"].asText() }.toSet())
+            .isEqualTo(StarmapStepSanitizer.ALLOWED_TYPES)
         variants.forEach { assertThat(it["additionalProperties"].asBoolean()).isFalse() }
         // 엔진(EduStep) 필드 이름
         assertThat(variants[0]["properties"].fieldNames().asSequence().toList())
@@ -78,10 +79,14 @@ class AnthropicStarmapAiClientTest {
         assertThat(variants[3]["properties"].has("lineColor")).isTrue()
         assertThat(variants[4]["properties"].fieldNames().asSequence().toList())
             .containsExactlyInAnyOrder("type", "constellationLines", "constellationLabels", "constellationImages")
-        // set-time 은 time·timeSpeed 중 하나만 있어도 된다(둘 다 없으면 서버가 버린다)
-        assertThat(variants[5]["required"].map { it.asText() }).containsExactly("type")
-        assertThat(variants[5]["properties"].fieldNames().asSequence().toList())
-            .containsExactlyInAnyOrder("type", "time", "timeSpeed")
+        // set-time 은 time·timeSpeed 중 하나는 꼭 있어야 한다: 필수 항목만 다른 두 갈래, 빈 set-time 은 어느 갈래에도 맞지 않는다
+        assertThat(listOf(variants[5], variants[6]).map { v -> v["required"].map { it.asText() } })
+            .containsExactly(listOf("type", "time"), listOf("type", "timeSpeed"))
+        listOf(variants[5], variants[6]).forEach {
+            assertThat(it["properties"].fieldNames().asSequence().toList()).containsExactlyInAnyOrder("type", "time", "timeSpeed")
+        }
+        assertThat(variants.filter { v -> v["properties"]["type"]["const"].asText() == "set-time" }
+            .none { v -> v["required"].map { it.asText() } == listOf("type") }).isTrue()
     }
 
     @Test
