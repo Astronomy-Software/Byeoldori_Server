@@ -32,7 +32,8 @@ class UserSavedSiteService(
             val savedSiteOpt = savedSiteRepo.findByUserAndSite(user, site)
 
             return if (savedSiteOpt.isPresent) {
-                savedSiteRepo.delete(savedSiteOpt.get())
+                // 두 번 눌러 둘 다 "있음"을 봐도 늦은 쪽은 0건 삭제로 끝난다(결과는 같은 "해제됨")
+                savedSiteRepo.deleteByIdIn(listOf(savedSiteOpt.get().id))
                 SiteToggleResponse(isSaved = false, savedSiteId = null)
             } else {
                 saveOfficialSite(user, site)
@@ -44,7 +45,7 @@ class UserSavedSiteService(
             val savedSites = savedSiteRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(user, request.latitude, request.longitude)
 
             return if (savedSites.isNotEmpty()) {
-                savedSiteRepo.deleteAll(savedSites)
+                savedSiteRepo.deleteByIdIn(savedSites.map { it.id })
                 SiteToggleResponse(isSaved = false, savedSiteId = null)
             } else {
                 val newCustomSite = UserSavedSite(
