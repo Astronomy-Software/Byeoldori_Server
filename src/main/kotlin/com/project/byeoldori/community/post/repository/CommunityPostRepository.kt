@@ -57,11 +57,14 @@ interface CommunityPostRepository : JpaRepository<CommunityPost, Long> {
     )
     fun findVisibleByTypeAndAuthorNickname(@Param("type") type: PostType, @Param("nickname") nickname: String, pageable: Pageable): Page<CommunityPost>
 
-    // 관측지 상세의 후기 목록. review_post.observation_site_id 는 FK 인덱스가 있어 추가 인덱스는 두지 않는다
+    // 관측지 상세의 후기 목록. review_post.observation_site_id 는 FK 인덱스가 있어 추가 인덱스는 두지 않는다.
+    // exists 대신 내부 조인으로 써서 옵티마이저가 그 관측지의 후기(review_post)부터 좁혀 읽을 수 있게 한다
+    // (review_post 의 PK 가 post_id 라 글 하나에 최대 한 행이어서 결과가 중복되지 않는다).
+    // count 도 review_post 를 기준으로 센다. 정렬(Pageable 의 Sort)은 첫 별칭 p 기준으로 붙는다
     @EntityGraph(attributePaths = ["author"])
     @Query(
-        value = "select p from CommunityPost p where p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW and exists (select 1 from ReviewPost r where r.post = p and r.observationSite.id = :siteId)",
-        countQuery = "select count(p) from CommunityPost p where p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW and exists (select 1 from ReviewPost r where r.post = p and r.observationSite.id = :siteId)"
+        value = "select p from CommunityPost p join ReviewPost r on r.post = p where r.observationSite.id = :siteId and p.type = com.project.byeoldori.community.common.domain.PostType.REVIEW",
+        countQuery = "select count(r) from ReviewPost r where r.observationSite.id = :siteId and r.post.type = com.project.byeoldori.community.common.domain.PostType.REVIEW"
     )
     fun findReviewsBySiteId(@Param("siteId") siteId: Long, pageable: Pageable): Page<CommunityPost>
 
