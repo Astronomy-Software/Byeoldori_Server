@@ -5,11 +5,11 @@ import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.comment.domain.Comment
 import com.project.byeoldori.community.comment.dto.CommentResponse
 import com.project.byeoldori.community.comment.repository.CommentRepository
-import com.project.byeoldori.community.common.domain.EducationStatus
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.community.like.repository.CommentLikeRepository
 import com.project.byeoldori.community.post.repository.CommunityPostRepository
 import com.project.byeoldori.community.post.repository.EducationPostRepository
+import com.project.byeoldori.community.post.service.requireVisibleTo
 import com.project.byeoldori.notification.service.NotificationService
 import com.project.byeoldori.user.entity.User
 import com.project.byeoldori.user.utils.NicknameRules
@@ -31,6 +31,8 @@ class CommentService(
     fun write(postId: Long, author: User, content: String, parentId: Long? = null): CommentResponse {
         // 댓글 INSERT(FK S 락) 뒤 카운터 UPDATE(X 락) 순서라 동시 작성·좋아요와 데드락이 날 수 있어 게시글 행을 먼저 X 락으로 잡는다
         val post = postRepo.findByIdForUpdate(postId) ?: throw NotFoundException(ErrorCode.POST_NOT_FOUND)
+        // 남의 작성 중(DRAFT) 교육글에는 댓글을 달 수 없다(읽기와 같은 404, 작성자 알림도 보내지 않는다)
+        eduRepo.requireVisibleTo(postId, author)
 
         val parent = parentId?.takeIf { it > 0 }?.let { validParentId ->
             val p = commentRepo.findById(validParentId)
@@ -67,11 +69,7 @@ class CommentService(
         val safeSize = size.coerceIn(1, 100)
 
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(글 상세와 같은 규칙)
-        eduRepo.findById(postId).orElse(null)?.let { ep ->
-            if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
-                throw NotFoundException(ErrorCode.POST_NOT_FOUND)
-            }
-        }
+        eduRepo.requireVisibleTo(postId, user)
 
         val sort = Sort.by(Sort.Order.asc("createdAt"), Sort.Order.asc("id"))
         val pageable = PageRequest.of(safePage, safeSize, sort)

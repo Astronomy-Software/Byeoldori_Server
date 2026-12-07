@@ -56,7 +56,7 @@ class CommunityCounterTest @Autowired constructor(
             .thenAnswer { notifyKeys.add(it.arguments[0] as String) }
         `when`(t.opsForValue()).thenReturn(ops)
     }
-    private val likeService = LikeService(likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService, redis)
+    private val likeService = LikeService(likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService, redis, mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java))
     private val commentService = CommentService(postRepo, commentRepo, commentLikeRepo, notificationService, mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java))
 
     private fun user(n: Int) = em.persist(
@@ -235,7 +235,7 @@ class CommunityCounterTest @Autowired constructor(
     fun `알림 중복 확인용 Redis 가 실패해도 좋아요는 되고 알림은 보낸다`() {
         val broken = mock(StringRedisTemplate::class.java)
         `when`(broken.opsForValue()).thenThrow(RuntimeException("redis down"))
-        val service = LikeService(likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService, broken)
+        val service = LikeService(likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService, broken, mock(com.project.byeoldori.community.post.repository.EducationPostRepository::class.java))
         val author = user(13)
         val liker = user(14)
         val p = post(author)

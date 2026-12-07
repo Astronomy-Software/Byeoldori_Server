@@ -126,6 +126,48 @@ class PublicReadPrivacyTest {
         assertThat(commentService.list(20, 0, 20, author).content).isEmpty()
     }
 
+    private val notificationService = mock(NotificationService::class.java)
+    private val writeCommentService = CommentService(
+        postRepo, commentRepo, mock(CommentLikeRepository::class.java), notificationService, eduRepo
+    )
+    private val commentLikeRepo = mock(CommentLikeRepository::class.java)
+    private val likeService = com.project.byeoldori.community.like.service.LikeService(
+        likeRepo, commentRepo, postRepo, commentLikeRepo, notificationService,
+        mock(org.springframework.data.redis.core.StringRedisTemplate::class.java), eduRepo,
+    )
+
+    @Test
+    fun `작성 중 교육글에 남은 댓글을 달 수 없다(404, 저장·알림 없음)`() {
+        val post = education(EducationStatus.DRAFT)
+        `when`(postRepo.findByIdForUpdate(20L)).thenReturn(post)
+
+        assertThatThrownBy { writeCommentService.write(20, other, "댓글") }.isInstanceOf(NotFoundException::class.java)
+        org.mockito.Mockito.verify(postRepo, org.mockito.Mockito.never()).addCommentCount(anyLong(), anyLong())
+        org.mockito.Mockito.verifyNoInteractions(notificationService)
+    }
+
+    @Test
+    fun `작성 중 교육글의 글·댓글 좋아요 - 타인은 404, 작성자는 누를 수 있다`() {
+        val post = education(EducationStatus.DRAFT)
+        `when`(postRepo.findByIdForUpdate(20L)).thenReturn(post)
+        val comment = Comment(id = 5, post = post, author = author, content = "작성자 댓글")
+        `when`(commentRepo.findByIdForUpdate(5L)).thenReturn(comment)
+
+        assertThatThrownBy { likeService.toggleAndCount(20, other) }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { likeService.toggleCommentLike(20, 5, other) }.isInstanceOf(NotFoundException::class.java)
+        org.mockito.Mockito.verify(likeRepo, org.mockito.Mockito.never()).insertIgnore(anyLong(), anyLong())
+        org.mockito.Mockito.verify(commentLikeRepo, org.mockito.Mockito.never()).existsByCommentIdAndUserId(anyLong(), anyLong())
+
+        assertThat(likeService.toggleAndCount(20, author).liked).isTrue()
+    }
+
+    @Test
+    fun `발행된 교육글은 타인도 좋아요를 누를 수 있다`() {
+        val post = education(EducationStatus.PUBLISHED)
+        `when`(postRepo.findByIdForUpdate(20L)).thenReturn(post)
+        assertThat(likeService.toggleAndCount(20, other).liked).isTrue()
+    }
+
     @Test
     fun `발행된 교육글의 댓글은 비로그인도 조회된다`() {
         education(EducationStatus.PUBLISHED)
