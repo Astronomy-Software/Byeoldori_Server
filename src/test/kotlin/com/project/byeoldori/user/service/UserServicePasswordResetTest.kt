@@ -32,6 +32,7 @@ import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.test.context.ActiveProfiles
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.reactive.function.client.WebClient
 import java.time.LocalDateTime
 
@@ -53,6 +54,7 @@ class UserServicePasswordResetTest @Autowired constructor(
     private val passwordResetTokenRepo: PasswordResetTokenRepository,
 ) {
     private val emailService = mock(EmailService::class.java)
+    private val mailTasks = ArrayDeque<Runnable>()
     private val cachedUserLookupService = mock(CachedUserLookupService::class.java)
     private val passwordEncoder = mock(PasswordEncoder::class.java).also {
         `when`(it.encode(anyString())).thenAnswer { inv -> "enc:" + inv.getArgument<String>(0) }
@@ -77,6 +79,8 @@ class UserServicePasswordResetTest @Autowired constructor(
             accountDataPurgeService = mock(AccountDataPurgeService::class.java),
             oauthWebClient = mock(WebClient::class.java),
             transactionManager = NoopTransactionManager(),
+            // 메일은 커밋 뒤 메일 스레드로 넘어간다 → 넘겨진 작업을 모아 두고 테스트가 직접 실행한다
+            mailDispatcher = MailDispatcher { mailTasks += it },
         )
     }
 
@@ -174,8 +178,16 @@ class UserServicePasswordResetTest @Autowired constructor(
         em.flush()
 
         // 전화번호 표기(하이픈 유무)·이름 대소문자·앞뒤 공백은 달라도 같은 사람으로 본다
+        val before = TransactionSynchronizationManager.getSynchronizations().toSet()
         service.resetPasswordByIdentity(PasswordResetRequestDto("reset@test.com", " 홍길동 ", "01012345678"))
         em.flush(); em.clear()
+
+        // 메일은 커밋된 뒤 메일 스레드에서 나간다: 커밋 전에는 보내지 않고, 커밋 콜백은 작업을 넘기기만 한다
+        verify(emailService, never()).sendPasswordResetLink(anyString(), anyString(), anyString())
+        (TransactionSynchronizationManager.getSynchronizations() - before).forEach { it.afterCommit() }
+        verify(emailService, never()).sendPasswordResetLink(anyString(), anyString(), anyString())
+        assertThat(mailTasks).hasSize(1)
+        mailTasks.removeFirst().run()
 
         val captor = org.mockito.ArgumentCaptor.forClass(String::class.java)
         verify(emailService).sendPasswordResetLink(
@@ -203,6 +215,7 @@ class UserServicePasswordResetTest @Autowired constructor(
             assertThat(it).isInstanceOf(NotFoundException::class.java).hasMessage(ErrorCode.ACCOUNT_INFO_MISMATCH.message)
         }
         verify(emailService, never()).sendPasswordResetLink(anyString(), anyString(), anyString())
+        assertThat(mailTasks).isEmpty()
         em.flush()
         assertThat(passwordResetTokenRepo.count()).isZero()
     }
