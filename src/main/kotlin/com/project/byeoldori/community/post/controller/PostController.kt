@@ -1,5 +1,7 @@
 package com.project.byeoldori.community.post.controller
 
+import com.fasterxml.jackson.core.type.TypeReference
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.common.web.PublicListLimits
 import com.project.byeoldori.community.common.domain.PostSearchBy
@@ -28,7 +30,14 @@ class PostController(
     private val service: PostService,
     private val likeService: LikeService,
     private val viewCounter: PostViewCounter,
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
+    companion object {
+        // 비로그인 목록은 앞쪽 몇 페이지에 몰린다. 깊은 페이지(사이트맵 수집 등)는 되풀이가 드물어 캐시에 두지 않는다
+        internal const val CACHED_PAGES = 10
+        private val SUMMARY_PAGE = object : TypeReference<PageResponse<PostSummaryResponse>>() {}
+    }
+
     @PostMapping("/{type}/posts")
     @Operation(summary = "게시글 생성")
     fun create(
@@ -56,6 +65,15 @@ class PostController(
         // 던지고, 상한이 없으면 ?size=100000 한 번에 전체 글과 부가 쿼리를 메모리에 올린다. size 는 범위를 보정한다.
         val pageable = PageRequest.of(PublicListLimits.page(page), size.coerceIn(1, 50), sort)
 
+        // 비로그인·검색어 없는 목록은 모두 같은 응답(좋아요 false, 프로필 사진 없음)이라 30초 캐시한다(PublicListCache).
+        // 로그인 응답은 사람마다 다르므로 캐시하지 않는다
+        // 교육글 목록은 작성 중(DRAFT) 전환이 공개 여부를 바꾸므로 캐시하지 않는다(PublicListCache.CACHED_POST_TYPES)
+        if (user == null && keyword.isNullOrBlank() && pageable.pageNumber < CACHED_PAGES && type in PublicListCache.CACHED_POST_TYPES) {
+            val variant = "${pageable.pageNumber}:${pageable.pageSize}:" + PublicListCache.sortKey(pageable.sort)
+            return listCache.getOrLoad(PublicListCache.communityNs(type), variant, SUMMARY_PAGE) {
+                service.list(type, pageable, searchBy, null, null)
+            }
+        }
         return service.list(type, pageable, searchBy, keyword, user)
     }
 

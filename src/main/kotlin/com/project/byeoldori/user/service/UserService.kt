@@ -1,5 +1,6 @@
 package com.project.byeoldori.user.service
 
+import com.project.byeoldori.common.cache.PublicListCache
 import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.common.service.StorageService
 import com.project.byeoldori.security.CurrentUserResolver
@@ -63,6 +64,8 @@ class UserService(
     private val rotationGrace: RefreshRotationGrace = RefreshRotationGrace(),
     // 운영에서는 MailDispatcher 빈(커밋 후 별도 스레드)이 주입된다. 직접 만드는 단위 테스트는 호출 스레드에서 바로 보낸다.
     private val mailDispatcher: MailDispatcher = MailDispatcher { it.run() },
+    // 닉네임은 비로그인 목록 캐시에도 들어 있다(바꾸거나 탈퇴하면 커밋 뒤에 비운다)
+    private val listCache: PublicListCache = PublicListCache.NONE,
 ) {
 
     // 소셜 로그인은 외부 호출(토큰 교환·사용자 정보, 호출당 최대 10초)을 트랜잭션 밖에서 하고 DB 단계만 이 템플릿으로 묶는다
@@ -339,6 +342,7 @@ class UserService(
             if (nickname != user.nickname) {
                 validateNewNickname(nickname)
                 user.nickname = nickname
+                listCache.invalidateCommunity()
             }
         }
         // req.birthdate 는 기존 앱 호환을 위해 받기만 하고 저장하지 않는다
@@ -389,6 +393,8 @@ class UserService(
         userRepository.save(user)
 
         cachedUserLookupService.evictByEmail(originalEmail)
+        // 남은 글의 작성자 닉네임이 사라진다 — 비로그인 목록 캐시에 옛 닉네임이 남지 않게 한다
+        listCache.invalidateCommunity()
         deleteOwnProfileImageAfterCommit(profileImageUrl)
     }
 

@@ -1,6 +1,7 @@
 package com.project.byeoldori.user.repository
 
 import com.project.byeoldori.user.entity.User
+import org.springframework.data.jpa.repository.EntityGraph
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
@@ -15,6 +16,10 @@ interface UserRepository : JpaRepository<User, Long> {
     @Query("select u.id from User u where u.deletedAt is not null")
     fun findDeletedIds(): List<Long>
 
+    // JWT 인증(요청마다)·로그인이 부른다. 권한(roles)을 같은 쿼리에서 조인해 읽는다.
+    // roles 는 EAGER 컬렉션이지만 이메일 조건 조회에서는 사용자 SELECT 뒤 user_roles SELECT 가 따로 한 번 더 나갔다
+    // (id 로 읽을 때는 Hibernate 가 처음부터 조인한다). 권한이 늘 채워진 채로 돌아오는 것은 그대로다
+    @EntityGraph(attributePaths = ["roles"])
     fun findByEmail(email: String): Optional<User>
     fun findAllByNameAndPhone(name: String, phone: String): List<User>
     fun findAllByName(name: String): List<User>
