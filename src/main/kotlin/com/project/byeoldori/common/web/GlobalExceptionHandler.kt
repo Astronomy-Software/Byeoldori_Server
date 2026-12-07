@@ -143,15 +143,17 @@ class GlobalExceptionHandler {
     // UNIQUE·FK·컬럼 길이 등 DB 제약 위반 → 409. DTO 검증을 빠져나간 경우의 보조 수단이다.
     // 제약 이름·SQL 같은 내부 정보는 로그에만 남기고 클라이언트에는 고정 메시지를 준다.
     // MySQL 원문("Duplicate entry 'a@b.com' for key 'users.email'")에는 이메일·닉네임 같은 입력값이 들어 있으므로
-    // 로그에는 SQLState·오류 코드·제약 이름과 값을 가린 메시지만 남긴다.
+    // 로그에는 메시지 원문을 쓰지 않고 SQLState·오류 코드·제약 종류·제약 이름만 남긴다.
+    // (Hibernate SqlExceptionHelper 가 원문을 먼저 찍지 않도록 application.properties 에서 그 로거를 끈다)
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun handleDataIntegrity(e: DataIntegrityViolationException, req: HttpServletRequest): ResponseEntity<ApiResponse<Unit>> {
-        val sql = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<java.sql.SQLException>().firstOrNull()
-        val constraint = generateSequence<Throwable>(e) { it.cause }
-            .filterIsInstance<org.hibernate.exception.ConstraintViolationException>().firstOrNull()?.constraintName
+        val causes = generateSequence<Throwable>(e) { it.cause }.toList()
+        val sql = causes.filterIsInstance<java.sql.SQLException>().firstOrNull()
+        val hibernate = causes.filterIsInstance<org.hibernate.exception.ConstraintViolationException>().firstOrNull()
         log.warn(
-            "Data integrity violation at {} -> sqlState={}, errorCode={}, constraint={}, detail={}",
-            req.requestURI, sql?.sqlState, sql?.errorCode, constraint, maskSqlValues(e.mostSpecificCause.message)
+            "Data integrity violation at {} -> sqlState={}, errorCode={}, kind={}, constraint={}",
+            req.requestURI, sql?.sqlState, sql?.errorCode, hibernate?.kind,
+            hibernate?.constraintName?.takeIf { SAFE_CONSTRAINT_NAME.matches(it) }
         )
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(ApiResponse.fail(message = "요청을 처리할 수 없습니다. 입력값이 이미 사용 중이거나 허용 범위를 벗어났습니다."))
@@ -169,19 +171,8 @@ class GlobalExceptionHandler {
     companion object {
         private val SAFE_FIELD_NAME = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
-        // MySQL: Duplicate entry '<값>' for key '<키>' — 값 안에 따옴표가 있어도 마지막 " for key" 까지 가린다
-        private val DUPLICATE_VALUE = Regex("(?s)Duplicate entry '.*' for key")
-        // MySQL: Incorrect string value: '\xF0...' for column — 값 일부가 들어 있다
-        private val INCORRECT_VALUE = Regex("(?i)(value: )'[^']*'")
-        // H2 등: ... VALUES ( /* 1 */ 'a@b.com' ) — 제약 위반 행의 값
-        private val VALUES_LIST = Regex("(?is)VALUES\\s*\\(.*\\)")
-
-        /** DB 오류 메시지에서 사용자가 넣은 값을 가린다. 키·컬럼 이름 같은 스키마 정보는 남긴다. */
-        internal fun maskSqlValues(message: String?): String? = message
-            ?.replace(DUPLICATE_VALUE, "Duplicate entry '***' for key")
-            ?.replace(INCORRECT_VALUE, "$1'***'")
-            ?.replace(VALUES_LIST, "VALUES (***)")
-            ?.take(300)
+        // 제약·키 이름(users.email, UK_xxx 등)만 남긴다. 다른 문자가 섞이면(값이 섞인 경우 대비) 남기지 않는다
+        private val SAFE_CONSTRAINT_NAME = Regex("^[A-Za-z0-9_.]{1,128}$")
     }
 
     // 위에서 처리하지 못한 모든 예외를 처리하는 최후의 보루

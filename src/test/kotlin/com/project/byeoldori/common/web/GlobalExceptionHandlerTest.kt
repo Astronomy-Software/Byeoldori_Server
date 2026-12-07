@@ -112,29 +112,30 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    fun `DB 제약 위반 로그에는 이메일·닉네임 값이 남지 않고 SQLState·오류 코드·키 이름은 남는다`() {
-        val cause = java.sql.SQLIntegrityConstraintViolationException(
+    fun `DB 제약 위반 로그에는 메시지 원문 없이 SQLState·오류 코드·제약 종류·이름만 남는다`() {
+        val sqlEx = java.sql.SQLIntegrityConstraintViolationException(
             "Duplicate entry 'foo@bar.com' for key 'users.email'", "23000", 1062
         )
-        val e = DataIntegrityViolationException("could not execute statement", cause)
+        val hibernate = org.hibernate.exception.ConstraintViolationException("could not execute statement", sqlEx, "users.email")
+        val e = DataIntegrityViolationException("could not execute statement", hibernate)
 
         val logs = captureLogs { handler.handleDataIntegrity(e, MockHttpServletRequest("POST", "/auth/signup")) }
 
         assertThat(logs).hasSize(1)
-        assertThat(logs[0]).doesNotContain("foo@bar.com").contains("23000", "1062", "users.email", "Duplicate entry '***'")
+        assertThat(logs[0]).doesNotContain("foo@bar.com", "Duplicate entry").contains("23000", "1062", "constraint=users.email")
     }
 
     @Test
-    fun `DB 오류 메시지의 값 가리기 - 따옴표가 든 값, 잘못된 문자 값, H2 VALUES 목록`() {
-        assertThat(GlobalExceptionHandler.maskSqlValues("Duplicate entry 'a'b@c' for key 'users.nickname'"))
-            .isEqualTo("Duplicate entry '***' for key 'users.nickname'")
-        assertThat(GlobalExceptionHandler.maskSqlValues("Incorrect string value: '\\xF0\\x9F' for column 'nickname' at row 1"))
-            .isEqualTo("Incorrect string value: '***' for column 'nickname' at row 1")
-        assertThat(GlobalExceptionHandler.maskSqlValues("Unique index violation: \"PUBLIC.UK ON PUBLIC.USERS(EMAIL) VALUES ( /* 1 */ 'x@y.com' )\""))
-            .doesNotContain("x@y.com")
-        assertThat(GlobalExceptionHandler.maskSqlValues("Data too long for column 'content' at row 1"))
-            .isEqualTo("Data too long for column 'content' at row 1")
-        assertThat(GlobalExceptionHandler.maskSqlValues(null)).isNull()
+    fun `제약 이름에 값이 섞인 것 같으면 남기지 않는다, Hibernate 원문 로그는 꺼 둔다`() {
+        val sqlEx = java.sql.SQLIntegrityConstraintViolationException("x", "23000", 1062)
+        val hibernate = org.hibernate.exception.ConstraintViolationException("x", sqlEx, "users 'foo@bar.com'")
+        val logs = captureLogs {
+            handler.handleDataIntegrity(DataIntegrityViolationException("x", hibernate), MockHttpServletRequest("POST", "/auth/signup"))
+        }
+        assertThat(logs[0]).doesNotContain("foo@bar.com").contains("constraint=null")
+
+        val props = java.io.File("src/main/resources/application.properties").readLines().map { it.trim() }
+        assertThat(props).contains("logging.level.org.hibernate.engine.jdbc.spi.SqlExceptionHelper=OFF")
     }
 
     class SizeParam(@field:jakarta.validation.constraints.Max(100) val size: Int)

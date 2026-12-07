@@ -105,6 +105,24 @@ class LocalStorageServiceTest {
     }
 
     @Test
+    fun `메타데이터를 지울 수 없는 이미지(끝이 잘린 JPEG)는 저장하지 않고 400 으로 거부한다`() {
+        val jpeg = ByteArrayOutputStream().also {
+            ImageIO.write(BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB), "jpeg", it)
+        }.toByteArray()
+        val payload = "Exif".toByteArray() + byteArrayOf(0, 0) + "GPS-SECRET".toByteArray()
+        val len = payload.size + 2
+        val app1 = byteArrayOf(0xFF.toByte(), 0xE1.toByte(), (len shr 8).toByte(), len.toByte()) + payload
+        val truncated = (jpeg.copyOfRange(0, 2) + app1 + jpeg.copyOfRange(2, jpeg.size)).let { it.copyOfRange(0, it.size - 2) }
+        val file = MockMultipartFile("file", "cut.jpg", "image/jpeg", truncated)
+        assertThat(ImageHeaderReader.readSize(file)).isEqualTo(64 to 48) // 헤더 검사는 통과하는 파일
+
+        assertThatThrownBy { service().storeImage(file) }
+            .isInstanceOf(InvalidInputException::class.java)
+            .hasMessage(com.project.byeoldori.community.common.util.ImageMetadataStripper.STRIP_FAILED_MESSAGE)
+        assertThat(Files.list(dir).use { it.count() }).isZero()
+    }
+
+    @Test
     fun `우리 스토리지 URL 만 자기 URL 로 보고 외부·경로 탈출 URL 은 거부한다`() {
         val storage = service()
         val own = storage.storeImage(png())

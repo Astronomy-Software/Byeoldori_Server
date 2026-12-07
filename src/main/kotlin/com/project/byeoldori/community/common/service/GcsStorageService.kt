@@ -59,8 +59,8 @@ class GcsStorageService(
             .setContentType("image/$sniff")
             .build()
 
-        // 원본은 공개 URL 로 서빙되므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 뒤 올린다
-        storage.create(blobInfo, ImageMetadataStripper.sanitizeOrOriginal(file.bytes, sniff, width, height))
+        // 원본은 공개 URL 로 서빙되므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 올린다(지울 수 없으면 400)
+        storage.create(blobInfo, ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height))
 
         // 썸네일 생성 (400x400, JPEG, EXIF 스트리핑 포함)
         // 원본 스트림에서 만들어야 EXIF Orientation 대로 회전된다(BufferedImage 로는 회전 정보가 사라짐)

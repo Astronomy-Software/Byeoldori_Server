@@ -162,6 +162,19 @@ class PublicReadPrivacyTest {
     }
 
     @Test
+    fun `작성 중 교육글의 삭제된 댓글·다른 글 경로로 눌러도 타인에게는 댓글 상태(400) 대신 404 다`() {
+        val post = education(EducationStatus.DRAFT)
+        val deleted = Comment(id = 6, post = post, author = author, content = "삭제됨").apply { this.deleted = true }
+        `when`(commentRepo.findByIdForUpdate(6L)).thenReturn(deleted)
+
+        assertThatThrownBy { likeService.toggleCommentLike(20, 6, other) }.isInstanceOf(NotFoundException::class.java)
+        assertThatThrownBy { likeService.toggleCommentLike(999, 6, other) }.isInstanceOf(NotFoundException::class.java)
+        // 작성자에게는 지금처럼 댓글 상태를 알려 준다
+        assertThatThrownBy { likeService.toggleCommentLike(20, 6, author) }
+            .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+    }
+
+    @Test
     fun `발행된 교육글은 타인도 좋아요를 누를 수 있다`() {
         val post = education(EducationStatus.PUBLISHED)
         `when`(postRepo.findByIdForUpdate(20L)).thenReturn(post)

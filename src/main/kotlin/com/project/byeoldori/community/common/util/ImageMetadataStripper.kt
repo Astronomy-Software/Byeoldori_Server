@@ -1,9 +1,12 @@
 package com.project.byeoldori.community.common.util
 
+import com.project.byeoldori.common.exception.InvalidInputException
 import net.coobird.thumbnailator.Thumbnails
 import org.slf4j.LoggerFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 
@@ -13,10 +16,12 @@ import java.util.zip.CRC32
  *
  * - JPEG: 기본은 무손실로 메타데이터 세그먼트만 뺀다(APP0 JFIF·APP2 ICC·APP14 Adobe 와 화상 데이터는 그대로).
  *   EXIF Orientation 이 1(정방향)이 아니면 회전을 픽셀에 적용해 다시 인코딩한다(회전 정보가 사라져도 바로 보이게).
- *   디코딩할 수 없거나(CMYK 등) 너무 큰 사진은 무손실로 지우고 Orientation 태그 하나만 남긴다.
+ *   1200만 화소를 넘거나, 디코딩할 수 없거나(CMYK 등), 재인코딩 자리(동시 2개)를 곧 얻지 못하면
+ *   무손실로 지우고 Orientation 태그 하나만 남긴다(힙 보호).
  *   EOI 뒤에 붙은 데이터(MPF 보조 이미지 — 그 안에도 EXIF 가 있다 — 와 제조사 트레일러)는 버린다.
  * - PNG: eXIf·tEXt·zTXt·iTXt(XMP)·tIME 청크를 뺀다. eXIf 의 Orientation 은 그 태그 하나만 남긴다.
  * - WebP: EXIF·XMP 청크를 빼고 VP8X 플래그와 RIFF 크기를 고친다(애니메이션 포함, 재인코딩하지 않음).
+ *   EXIF 에 Orientation 이 있으면 그 태그 하나만 든 EXIF 청크를 남긴다.
  * - GIF: 주석 확장과 반복 설정(NETSCAPE2.0/ANIMEXTS1.0) 외의 애플리케이션 확장(XMP 등)을 뺀다(애니메이션 유지).
  */
 object ImageMetadataStripper {
@@ -25,19 +30,26 @@ object ImageMetadataStripper {
     private val failures = AtomicLong()
 
     /** 이 크기를 넘는 회전 사진은 디코딩·재인코딩하지 않고(힙 보호) 무손실 제거 + Orientation 태그만 남긴다 */
-    internal const val MAX_REENCODE_PIXELS = 30_000_000L
+    internal const val MAX_REENCODE_PIXELS = 12_000_000L
+
+    /** 전체 해상도 디코딩·재인코딩을 동시에 2개까지만 한다. 자리를 곧 얻지 못하면 Orientation 태그 방식으로 처리한다. */
+    private val reencodeSlots = Semaphore(2)
+    private const val REENCODE_WAIT_MS = 3_000L
+
+    const val STRIP_FAILED_MESSAGE = "이미지 파일을 처리할 수 없습니다. 다른 이미지로 다시 시도해주세요."
 
     /**
-     * 메타데이터를 지운 바이트. 형식이 깨져 지울 수 없으면 원본을 그대로 돌려주고 경고와 누적 건수만 남긴다
-     * (업로드 자체는 실패시키지 않는다. 로그에는 형식과 예외 종류만 — 파일 내용·사용자 정보는 남기지 않는다).
+     * 업로드용: 메타데이터를 지운 바이트. 형식이 깨져 지울 수 없으면 원본을 저장하지 않고 400 으로 거부한다
+     * (헤더만 멀쩡하고 끝이 잘린 JPEG 처럼, 원본을 그대로 두면 GPS 가 남은 채 공개된다).
+     * 로그에는 형식·예외 종류·누적 건수만 남긴다(파일 내용·사용자 정보 없음).
      */
-    fun sanitizeOrOriginal(bytes: ByteArray, format: String, width: Int = 0, height: Int = 0): ByteArray =
+    fun stripForUpload(bytes: ByteArray, format: String, width: Int = 0, height: Int = 0): ByteArray =
         try {
             strip(bytes, format, width, height)
         } catch (e: Exception) {
             val n = failures.incrementAndGet()
-            log.warn("이미지 메타데이터 제거 실패 — 원본 그대로 저장 (format={}, reason={}, 누적 {}건)", format, e.javaClass.simpleName, n)
-            bytes
+            log.warn("이미지 메타데이터 제거 실패 — 업로드 거부 (format={}, reason={}, 누적 {}건)", format, e.javaClass.simpleName, n)
+            throw InvalidInputException(STRIP_FAILED_MESSAGE)
         }
 
     /** 메타데이터를 지운 바이트. 형식이 깨졌으면 예외. width·height 는 헤더에서 읽은 크기(재인코딩 상한 판단용, 0 이면 모름). */
@@ -54,10 +66,19 @@ object ImageMetadataStripper {
     private fun stripJpeg(src: ByteArray, pixels: Long): ByteArray {
         val orientation = jpegOrientation(src)
         if (orientation in 2..8) {
-            if (pixels in 1..MAX_REENCODE_PIXELS) reencodeOriented(src)?.let { return it }
+            if (pixels in 1..MAX_REENCODE_PIXELS) reencodeOrientedLimited(src)?.let { return it }
             return stripJpegSegments(src, keepOrientation = orientation)
         }
         return stripJpegSegments(src, keepOrientation = null)
+    }
+
+    private fun reencodeOrientedLimited(src: ByteArray): ByteArray? {
+        if (!reencodeSlots.tryAcquire(REENCODE_WAIT_MS, TimeUnit.MILLISECONDS)) return null
+        return try {
+            reencodeOriented(src)
+        } finally {
+            reencodeSlots.release()
+        }
     }
 
     /** Thumbnailator 는 원본 스트림의 EXIF Orientation 을 읽어 픽셀을 돌린다. 출력에는 메타데이터를 쓰지 않는다. */
@@ -235,6 +256,8 @@ object ImageMetadataStripper {
                 String(src, 8, 4, Charsets.ISO_8859_1) == "WEBP"
         ) { "WebP 아님" }
         val riffEnd = minOf(src.size.toLong(), 8 + u32le(src, 4)).toInt()
+        val orientation = webpOrientation(src, riffEnd)
+        val keepOrientation = orientation in 2..8
         val body = ByteArrayOutputStream(src.size)
         var pos = 12
         while (pos + 8 <= riffEnd) {
@@ -244,11 +267,14 @@ object ImageMetadataStripper {
             require(pos + 8 + size <= src.size) { "청크 길이 오류" }
             val end = minOf(src.size.toLong(), pos + 8 + padded).toInt()
             when (fourcc) {
-                "EXIF", "XMP " -> Unit
+                "XMP " -> Unit
+                "EXIF" -> if (keepOrientation) body.write(riffChunk("EXIF", orientationOnlyTiff(orientation)))
                 "VP8X" -> {
                     val chunk = src.copyOfRange(pos, end)
                     require(size >= 1) { "VP8X 오류" }
-                    chunk[8] = (chunk[8].toInt() and 0x08.inv() and 0x04.inv()).toByte() // EXIF·XMP 플래그 해제
+                    // XMP 플래그는 끄고, EXIF 플래그는 Orientation 청크를 남길 때만 켜 둔다
+                    val flags = chunk[8].toInt() and 0x04.inv()
+                    chunk[8] = (if (keepOrientation) flags or 0x08 else flags and 0x08.inv()).toByte()
                     body.write(chunk)
                 }
                 else -> body.write(src, pos, end - pos)
@@ -261,6 +287,27 @@ object ImageMetadataStripper {
         out.write(le32(4L + bodyBytes.size))
         out.write("WEBP".toByteArray(Charsets.ISO_8859_1))
         out.write(bodyBytes)
+        return out.toByteArray()
+    }
+
+    /** EXIF 청크의 Orientation(1..8). 없으면 1. 같은 청크가 여럿이면 첫 번째. */
+    private fun webpOrientation(src: ByteArray, riffEnd: Int): Int {
+        var pos = 12
+        while (pos + 8 <= riffEnd) {
+            val size = u32le(src, pos + 4)
+            if (pos + 8 + size > src.size) return 1
+            if (String(src, pos, 4, Charsets.ISO_8859_1) == "EXIF") return exifChunkOrientation(src, pos + 8, size.toInt())
+            pos = (pos + 8 + size + (size and 1)).toInt()
+        }
+        return 1
+    }
+
+    private fun riffChunk(fourcc: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(data.size + 9)
+        out.write(fourcc.toByteArray(Charsets.ISO_8859_1))
+        out.write(le32(data.size.toLong()))
+        out.write(data)
+        if (data.size % 2 == 1) out.write(0)
         return out.toByteArray()
     }
 

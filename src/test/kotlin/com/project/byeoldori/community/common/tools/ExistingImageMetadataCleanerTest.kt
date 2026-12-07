@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.common.tools
 
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.awt.image.BufferedImage
@@ -9,10 +10,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 
-/** 이미 저장된 원본의 메타데이터 일괄 정리: 기본은 dry-run, --apply 일 때만 바꾸고, 이미지 원본 외에는 건드리지 않는다. */
+/**
+ * 이미 저장된 원본의 메타데이터 일괄 정리: 기본은 dry-run, apply 는 백업 폴더가 있어야 하고 원본을 백업한 뒤 바꾼다.
+ * 이미지 원본 외에는 건드리지 않고, 실패는 따로 센다.
+ */
 class ExistingImageMetadataCleanerTest {
 
     @TempDir lateinit var dir: Path
+    @TempDir lateinit var backupRoot: Path
 
     private val secret = "GPS-SECRET-LOCATION"
 
@@ -32,7 +37,7 @@ class ExistingImageMetadataCleanerTest {
     private val uuid = "123e4567-e89b-12d3-a456-426614174000"
 
     @Test
-    fun `dry-run 은 세기만 하고 파일을 바꾸지 않는다, apply 는 원본 이미지만 바꾼다`() {
+    fun `dry-run 은 세기만 하고 파일을 바꾸지 않는다, apply 는 원본을 백업한 뒤 원본 이미지만 바꾼다`() {
         val dirty = jpegWithExif()
         val original = put("2026/10/20/$uuid.jpeg", dirty)
         val thumb = put("thumbnails/2026/10/20/$uuid.jpg", dirty)
@@ -50,18 +55,33 @@ class ExistingImageMetadataCleanerTest {
         assertThat(dry.samplePaths).containsExactly("2026/10/20/$uuid.jpeg")
         assertThat(Files.readAllBytes(original)).isEqualTo(dirty)
 
-        val applied = ExistingImageMetadataCleaner.run(dir, apply = true)
+        val backup = backupRoot.resolve("exif-backup")
+        val applied = ExistingImageMetadataCleaner.run(dir, apply = true, backupDir = backup)
         assertThat(applied.changed).isEqualTo(1)
+        assertThat(applied.failed).isEqualTo(1)
         assertThat(String(Files.readAllBytes(original), Charsets.ISO_8859_1)).doesNotContain(secret)
         assertThat(ImageIO.read(original.toFile()).width).isEqualTo(16)
+        // 원본은 같은 상대경로로 백업된다
+        assertThat(Files.readAllBytes(backup.resolve("2026/10/20/$uuid.jpeg"))).isEqualTo(dirty)
         // 썸네일·첨부·깨진 파일은 그대로, 임시 파일도 남지 않는다
         assertThat(Files.readAllBytes(thumb)).isEqualTo(dirty)
         assertThat(Files.readAllBytes(attach)).isEqualTo(dirty)
         assertThat(Files.size(broken)).isEqualTo(3)
-        assertThat(Files.list(original.parent).use { it.count() }).isEqualTo(1)
+        assertThat(Files.list(original.parent).use { s -> s.map { it.fileName.toString() }.toList() }).containsExactly("$uuid.jpeg")
         assertThat(Files.exists(clean)).isTrue()
 
         // 다시 돌리면 바꿀 것이 없다
-        assertThat(ExistingImageMetadataCleaner.run(dir, apply = true).changed).isZero()
+        assertThat(ExistingImageMetadataCleaner.run(dir, apply = true, backupDir = backup).changed).isZero()
+    }
+
+    @Test
+    fun `대상 폴더가 없거나, apply 에 백업 폴더가 없거나 대상 폴더 안이면 거부한다`() {
+        assertThatThrownBy { ExistingImageMetadataCleaner.run(dir.resolve("nope"), apply = false) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { ExistingImageMetadataCleaner.run(dir, apply = true) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        // 대상 폴더는 /files 로 공개 서빙되므로 GPS 가 남은 백업을 그 안에 두면 안 된다
+        assertThatThrownBy { ExistingImageMetadataCleaner.run(dir, apply = true, backupDir = dir.resolve(".backup")) }
+            .isInstanceOf(IllegalArgumentException::class.java)
     }
 }

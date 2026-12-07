@@ -198,6 +198,29 @@ class ImageMetadataStripperTest {
         assertThat(ImageMetadataStripper.strip(webp1x1, "webp")).isEqualTo(webp1x1)
     }
 
+    @Test
+    fun `WebP - EXIF 의 Orientation 은 그 태그 하나만 든 EXIF 청크로 남기고 VP8X 의 EXIF 플래그도 유지한다`() {
+        val vp8l = webp1x1.copyOfRange(12, webp1x1.size)
+        val vp8x = riffChunk("VP8X", byteArrayOf(0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        val body = vp8x + vp8l + riffChunk("EXIF", exifHeader + tiffWith(6, secret)) +
+            riffChunk("XMP ", "<x:xmpmeta>$secret</x:xmpmeta>".toByteArray())
+        val n = body.size + 4
+        val src = "RIFF".toByteArray() + byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte()) +
+            "WEBP".toByteArray() + body
+
+        val out = ImageMetadataStripper.strip(src, "webp")
+
+        assertThat(out.containsBytes(secret)).isFalse()
+        assertThat(out.containsBytes("XMP ")).isFalse()
+        assertThat(le32(out, 4)).isEqualTo(out.size - 8)
+        assertThat(out[20].toInt() and 0x0C).isEqualTo(0x08) // EXIF 플래그만 켜짐
+        val exifAt = String(out, Charsets.ISO_8859_1).indexOf("EXIF")
+        assertThat(le32(out, exifAt + 4)).isEqualTo(26)
+        assertThat(ImageMetadataStripper.tiffOrientation(out, exifAt + 8, 26)).isEqualTo(6)
+        assertThat(decode(out).width).isEqualTo(1)
+        assertThat(ImageMetadataStripper.strip(out, "webp")).isEqualTo(out) // 다시 돌려도 같다
+    }
+
     // ── GIF ──
 
     @Test
@@ -224,12 +247,31 @@ class ImageMetadataStripperTest {
     // ── 실패 처리 ──
 
     @Test
-    fun `깨진 파일은 strip 이 예외를 내고, sanitizeOrOriginal 은 원본을 그대로 돌려준다`() {
+    fun `깨진 파일은 strip 이 예외를 내고, 업로드용 stripForUpload 는 원본을 돌려주지 않고 400 으로 거부한다`() {
         val broken = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00, 0x01, 0x02)
         assertThatThrownBy { ImageMetadataStripper.strip(broken, "jpeg") }.isInstanceOf(IllegalArgumentException::class.java)
-        assertThat(ImageMetadataStripper.sanitizeOrOriginal(broken, "jpeg")).isSameAs(broken)
+        assertThatThrownBy { ImageMetadataStripper.stripForUpload(broken, "jpeg") }
+            .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+            .hasMessage(ImageMetadataStripper.STRIP_FAILED_MESSAGE)
 
+        // 헤더는 멀쩡하고 끝(IEND)이 잘린 PNG
         val truncatedPng = encode(gradient(4, 4), "png").let { it.copyOfRange(0, it.size - 6) }
-        assertThat(ImageMetadataStripper.sanitizeOrOriginal(truncatedPng, "png")).isSameAs(truncatedPng)
+        assertThatThrownBy { ImageMetadataStripper.stripForUpload(truncatedPng, "png") }
+            .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+
+        // GPS 가 든 EXIF 는 그대로인데 끝(EOI)이 잘린 JPEG — 원본을 저장하면 위치가 공개된다
+        val truncatedJpeg = jpegWith(encode(gradient(32, 32), "jpeg"), segment(0xE1, exifHeader + tiffWith(1, secret)))
+            .let { it.copyOfRange(0, it.size - 2) }
+        assertThatThrownBy { ImageMetadataStripper.stripForUpload(truncatedJpeg, "jpeg") }
+            .isInstanceOf(com.project.byeoldori.common.exception.InvalidInputException::class.java)
+    }
+
+    @Test
+    fun `재인코딩 상한은 1200만 화소다`() {
+        assertThat(ImageMetadataStripper.MAX_REENCODE_PIXELS).isEqualTo(12_000_000L)
+        val src = jpegWith(encode(gradient(80, 60), "jpeg"), segment(0xE1, exifHeader + tiffWith(6, secret)))
+        // 4000x3001(약 1200만 화소 초과)로 알려 주면 디코딩하지 않고 Orientation 태그만 남긴다
+        assertThat(ImageMetadataStripper.jpegOrientation(ImageMetadataStripper.strip(src, "jpeg", 4000, 3001))).isEqualTo(6)
+        assertThat(ImageMetadataStripper.jpegOrientation(ImageMetadataStripper.strip(src, "jpeg", 4000, 3000))).isEqualTo(1)
     }
 }

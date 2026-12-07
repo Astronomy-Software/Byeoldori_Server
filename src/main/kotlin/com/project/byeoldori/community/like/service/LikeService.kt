@@ -80,6 +80,9 @@ class LikeService(
         // 부모 댓글 행을 먼저 X 락으로 잡는다(게시글 좋아요와 같은 데드락 방지)
         val comment = commentRepository.findByIdForUpdate(commentId)
             ?: throw NotFoundException(ErrorCode.COMMENT_NOT_FOUND)
+        // 댓글이 실제로 달린 글의 공개 여부부터 본다. 남의 작성 중(DRAFT) 교육글 댓글이면 삭제 여부·글 불일치 같은
+        // 댓글 상태를 알려 주지 않고 404 로 답한다.
+        comment.post.id?.let { eduRepo.requireVisibleTo(it, user) }
 
         if (comment.deleted) {
             throw InvalidInputException(ErrorCode.CANNOT_LIKE_DELETED_COMMENT.message)
@@ -88,7 +91,6 @@ class LikeService(
         if (comment.post.id != postId) {
             throw InvalidInputException(ErrorCode.INVALID_COMMENT_FOR_POST.message)
         }
-        eduRepo.requireVisibleTo(postId, user)
 
         // 게시글 좋아요와 같은 방식 — 동시 요청에도 PK 중복이 나지 않고 카운터는 원자적으로 움직인다
         val existed = commentLikeRepository.existsByCommentIdAndUserId(commentId, user.id)

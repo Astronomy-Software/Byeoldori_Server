@@ -52,6 +52,10 @@ class LocalStorageService(
             throw InvalidInputException(ErrorCode.FILE_TOO_LARGE.message)
         }
 
+        // 원본은 /files/** 로 누구나 받을 수 있으므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 저장한다.
+        // 지울 수 없는 파일은 여기서 400 으로 거부된다(디스크에 아무것도 남기지 않음).
+        val cleaned = ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height)
+
         // 4) 저장 경로(날짜 폴더)
         val datePath = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString().replace("-", "/")
         val dir = Paths.get(baseDir, datePath)
@@ -62,8 +66,7 @@ class LocalStorageService(
         val filename = "$uuid.$sniff"
         val target = dir.resolve(filename)
 
-        // 원본은 /files/** 로 누구나 받을 수 있으므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 뒤 저장한다
-        Files.write(target, ImageMetadataStripper.sanitizeOrOriginal(file.bytes, sniff, width, height))
+        Files.write(target, cleaned)
 
         // 7) 썸네일 생성 (400x400, JPEG, EXIF 스트리핑)
         //    이름은 원본과 같은 uuid → thumbnailUrlOf 로 찾고 deleteImageByUrl 로 함께 지운다
