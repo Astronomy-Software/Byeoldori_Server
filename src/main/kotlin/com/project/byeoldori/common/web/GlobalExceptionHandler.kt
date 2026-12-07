@@ -5,6 +5,8 @@ import com.project.byeoldori.common.exception.ErrorCode
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.dao.OptimisticLockingFailureException
+import org.springframework.dao.PessimisticLockingFailureException
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
@@ -138,6 +140,15 @@ class GlobalExceptionHandler {
         log.warn("Data integrity violation at {} -> {}", req.requestURI, e.mostSpecificCause.message)
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(ApiResponse.fail(message = "요청을 처리할 수 없습니다. 입력값이 이미 사용 중이거나 허용 범위를 벗어났습니다."))
+    }
+
+    // 동시 요청끼리의 충돌(낙관적 잠금 version 불일치, 이미 지워진 행, 락 대기 시간 초과·데드락) → 409.
+    // 서버 오류가 아니라 다시 시도하면 되는 상황이라 WARN 으로 남긴다(예외 메시지에는 엔티티 값이 섞일 수 있어 종류만 적는다).
+    @ExceptionHandler(OptimisticLockingFailureException::class, PessimisticLockingFailureException::class)
+    fun handleConcurrencyConflict(e: Exception, req: HttpServletRequest): ResponseEntity<ApiResponse<Unit>> {
+        log.warn("Concurrent update conflict at {} -> {}", req.requestURI, e.javaClass.simpleName)
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(ApiResponse.fail(message = "다른 요청과 겹쳐 처리하지 못했습니다. 잠시 후 다시 시도해주세요."))
     }
 
     // 위에서 처리하지 못한 모든 예외를 처리하는 최후의 보루

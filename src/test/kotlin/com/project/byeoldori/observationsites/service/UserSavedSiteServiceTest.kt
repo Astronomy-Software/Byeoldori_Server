@@ -78,7 +78,7 @@ class UserSavedSiteServiceTest {
 
         assertThat(res.isSaved).isFalse()
         assertThat(res.savedSiteId).isNull()
-        verify(savedRepo).delete(existing)
+        verify(savedRepo).deleteByIdIn(listOf(5L))   // 일괄 삭제: 동시에 먼저 지워졌어도 0건으로 끝난다
         verify(savedRepo, never()).save(any(UserSavedSite::class.java))
     }
 
@@ -124,7 +124,7 @@ class UserSavedSiteServiceTest {
 
         assertThat(res.isSaved).isFalse()
         assertThat(res.savedSiteId).isNull()
-        verify(savedRepo).deleteAll(listOf(existing, duplicate))
+        verify(savedRepo).deleteByIdIn(listOf(8L, 9L))
     }
 
     @Test

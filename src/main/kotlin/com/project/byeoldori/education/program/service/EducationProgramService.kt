@@ -52,6 +52,16 @@ class EducationProgramService(
         repo.findById(id).orElseThrow { NotFoundException(ErrorCode.EDU_PROGRAM_NOT_FOUND) }
 
     /**
+     * 읽어서 고친 문서를 저장한다. save()·delete() 는 @Version 으로 "읽은 뒤 아무도 안 고쳤을 때만" 반영된다
+     * → 작성자 수정과 관리자 발행·반려가 겹쳐도 한쪽 변경이 조용히 사라지지 않고(늦은 쪽 409), 지운 문서가 되살아나지 않는다.
+     * 권한·상태 확인을 모두 통과한 뒤에만 부른다(거절될 요청이 예전 문서에 version 을 채우지 않게).
+     */
+    private fun saveVersioned(p: EducationProgram): EducationProgram {
+        initializeMissingVersion(mongoTemplate, p)
+        return repo.save(p)
+    }
+
+    /**
      * 작성자 표시 이름은 응답 시점의 users 에서 가져온다.
      * 저장된 authorName 은 생성 시점 닉네임이라, 탈퇴하거나 닉네임을 바꿔도 공개 목록에 옛 닉네임이 계속 노출됐다.
      * 탈퇴(또는 없는) 계정은 게시글처럼 "탈퇴한 사용자"로 보여준다.
@@ -153,7 +163,7 @@ class EducationProgramService(
             p.rejectReason = null
         }
 
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** DRAFT → PREVIEW (작성자 본인) */
@@ -165,7 +175,7 @@ class EducationProgramService(
         }
         p.status = ProgramStatus.PREVIEW
         p.rejectReason = null
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /**
@@ -188,7 +198,7 @@ class EducationProgramService(
 
         p.status = ProgramStatus.PUBLISHED
         p.rejectReason = null
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** PREVIEW → DRAFT (ADMIN 반려) */
@@ -200,7 +210,7 @@ class EducationProgramService(
         }
         p.status = ProgramStatus.DRAFT
         p.rejectReason = reason?.trim()?.takeIf { it.isNotEmpty() }
-        return detail(repo.save(p))
+        return detail(saveVersioned(p))
     }
 
     /** PUBLISHED 전체 공개 목록 */
@@ -232,6 +242,7 @@ class EducationProgramService(
     fun delete(id: String, user: User) {
         val p = findOrThrow(id)
         if (p.authorId != user.id && !isAdmin(user)) throw ForbiddenException()
+        // 읽은 version 이 그대로일 때만 지운다(그사이 수정·발행됐으면 409, 응시 기록·게시글 연결도 그대로 둔다)
         repo.delete(p)
         // 응시 기록은 프로그램 없이는 의미가 없다(통계·이력 제목도 못 붙인다)
         p.id?.let {

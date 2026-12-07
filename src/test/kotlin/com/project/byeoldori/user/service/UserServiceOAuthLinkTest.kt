@@ -70,6 +70,8 @@ class UserServiceOAuthLinkTest {
     @BeforeEach
     fun setUp() {
         `when`(userRepository.save(any(User::class.java))).thenAnswer { it.getArgument(0) }
+        // 로그인 시각 갱신은 확인한 비밀번호 해시가 그대로일 때만 1(UserRepository.updateLastLoginAt)
+        `when`(userRepository.updateLastLoginAt(org.mockito.ArgumentMatchers.anyLong(), any(java.time.LocalDateTime::class.java) ?: java.time.LocalDateTime.MIN, org.mockito.ArgumentMatchers.anyString())).thenReturn(1)
     }
 
     private fun local(email: String = "star@gmail.com") =

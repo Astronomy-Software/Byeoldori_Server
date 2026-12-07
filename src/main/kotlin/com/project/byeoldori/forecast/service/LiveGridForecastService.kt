@@ -58,8 +58,9 @@ class LiveGridForecastService(
     // 갱신 시 새 격자를 완성한 뒤 참조를 원자적으로 교체(@Volatile). 읽기는 현재 참조를 그대로 사용.
     @Volatile
     private var liveGrid: MutableList<MutableList<LiveGridCell>> = mutableListOf()
-    // 요소별로 비기 시작한 시각(직전 값으로 채운 기간을 로그로 알리기 위함). 갱신 주기는 하나라 동시 갱신은 없다
-    private val missingSince = HashMap<String, Instant>()
+    // 요소별로 비기 시작한 시각(직전 값으로 채운 기간을 로그로 알리기 위함).
+    // 이전 주기의 늦은 재시도·기동 적재가 새 주기와 겹치면 두 스레드가 함께 고칠 수 있어 동시 접근에 안전한 맵을 쓴다
+    private val missingSince = ConcurrentHashMap<String, Instant>()
     // 일부 요소 요청이 실패한 주기에서 이미 받은 요소(재시도 때 실패한 요소만 다시 요청한다)
     private val fetched = ConcurrentHashMap<String, FetchedElement>()
 

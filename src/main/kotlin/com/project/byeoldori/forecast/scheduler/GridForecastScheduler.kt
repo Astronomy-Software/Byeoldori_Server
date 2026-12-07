@@ -11,15 +11,20 @@ import org.slf4j.LoggerFactory
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
 import org.springframework.scheduling.annotation.Scheduled
+import jakarta.annotation.PreDestroy
 import org.springframework.stereotype.Component
+import reactor.core.Disposable
+import reactor.core.Disposables
 import reactor.core.publisher.Mono
+import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
+import java.time.Duration
 import java.time.LocalDateTime
-import java.util.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.schedule
+import java.util.concurrent.atomic.AtomicReference
 
 @Component
 class GridForecastScheduler(
@@ -43,6 +48,13 @@ class GridForecastScheduler(
 
     // 태그별로 재시도까지 다 쓰고 실패한 주기가 연속 몇 번인지(성공하면 0).
     private val failedCycles = ConcurrentHashMap<String, AtomicInteger>()
+
+    // 예약된 재시도(종료할 때 한 번에 취소). 재시도를 기다리는 스케줄러는 테스트에서 가상 시간으로 바꾼다.
+    private val pendingRetries: Disposable.Composite = Disposables.composite()
+    internal var retryScheduler: Scheduler = Schedulers.boundedElastic()
+
+    // 중기 수집이 지금 돌고 있는지(한 번에 하나만, collectMidExclusively)
+    private val midCollecting = AtomicBoolean(false)
 
     // 서버 시작 시 실황/초단기/단기 데이터 즉시 로드 (메모리 초기화)
     // 배포마다 기상청에서 전부 다시 받지 않도록, Redis 스냅샷이 같은 발표(tmfc)면 그것을 올리고 기상청 호출을 건너뛴다.
@@ -168,14 +180,31 @@ class GridForecastScheduler(
     }
 
     fun collectMidCombinedDirect() {
+        // 수집 중에 새 주기를 시작하면 진행 중인 수집의 재시도를 버리게 되므로, 돌고 있으면 주기를 시작하지 않는다
+        if (midCollecting.get()) {
+            logger.info("[중기예보] 이미 수집 중이라 이번 수집은 건너뜁니다")
+            return
+        }
         logger.info("중기 예보 수집·병합·저장 시작...")
-        fetchWithRetry(
-            tag = "중기예보",
-            fetchFunction = {
-                midCombinedForecastService.fetchAndSaveFromApi()
-                Mono.empty()
-            }
-        )
+        fetchWithRetry(tag = "중기예보", fetchFunction = { collectMidExclusively() })
+    }
+
+    /**
+     * 중기 수집은 한 번에 하나만 돈다(기동 보충·정기 cron·재시도 모두 여기를 지난다).
+     * 저장은 키마다 읽고-지우고-다시 넣어, 두 묶음이 겹치면 이미 지운 행을 지우거나 유니크 키가 충돌해 한쪽이 롤백됐다.
+     * 수집은 동기(기상청 응답·저장까지 끝나야 반환)라 이 플래그가 묶음 전체를 덮는다.
+     */
+    private fun collectMidExclusively(): Mono<Void> {
+        if (!midCollecting.compareAndSet(false, true)) {
+            logger.info("[중기예보] 다른 수집이 진행 중이라 이번 시도는 건너뜁니다")
+            return Mono.empty()
+        }
+        try {
+            midCombinedForecastService.fetchAndSaveFromApi()
+        } finally {
+            midCollecting.set(false)
+        }
+        return Mono.empty()
     }
 
     // 정리는 수집(06:40·18:40, 재시도 최대 5분)이 끝난 뒤에 돈다. 수집보다 먼저 돌면 새 묶음이 없는 상태에서 정리하게 된다.
@@ -248,13 +277,31 @@ class GridForecastScheduler(
         }
         val delay = retryDelayMillis(currentAttempt, error)
         logger.info("[$tag][$currentAttempt] ${delay / 1000}초 후 재시도 예정")
-        Timer().schedule(delay) {
-            if (generation == currentGeneration(tag)) {
-                runAttempt(tag, currentAttempt + 1, generation, fetchFunction)
-            }
-        }
+        // 예전에는 재시도마다 new Timer() 로 non-daemon 스레드를 새로 만들었고, 종료할 때 취소하지 않아 컨텍스트가 닫힌 뒤에도 돌 수 있었다.
+        // boundedElastic 에서 기다린다(중기 수집은 기상청 응답을 동기로 기다리므로 parallel 스케줄러에서는 block 이 막힌다).
+        val pending = AtomicReference<Disposable>()
+        val task = Mono.delay(Duration.ofMillis(delay), retryScheduler).subscribe(
+            {
+                pending.get()?.let { pendingRetries.remove(it) }
+                if (generation == currentGeneration(tag)) {
+                    runAttempt(tag, currentAttempt + 1, generation, fetchFunction)
+                }
+            },
+            { e -> logger.warn("[$tag][$currentAttempt] 재시도 예약 실패: ${e.message}") }
+        )
+        pending.set(task)
+        pendingRetries.add(task)
+        if (task.isDisposed) pendingRetries.remove(task)  // 지연이 0 이라 이미 끝났으면 바로 뺀다
         return true
     }
+
+    /** 종료할 때 예약된 재시도를 취소한다(닫히는 커넥션 풀·Redis 를 쓰지 않게). */
+    @PreDestroy
+    fun cancelPendingRetries() {
+        pendingRetries.dispose()
+    }
+
+    internal fun pendingRetryCount(): Int = pendingRetries.size()
 
     /**
      * 기상청에 연결조차 못 한 실패(연결 거부·시간 초과·회로 차단)는 간격을 지수적으로 늘린다(기본 60s → 120s → 240s …, 상한 30분).

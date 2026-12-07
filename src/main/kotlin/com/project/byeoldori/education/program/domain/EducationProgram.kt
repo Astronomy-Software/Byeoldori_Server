@@ -5,6 +5,7 @@ import org.bson.Document
 import org.springframework.data.annotation.CreatedDate
 import org.springframework.data.annotation.Id
 import org.springframework.data.annotation.LastModifiedDate
+import org.springframework.data.annotation.Version
 import org.springframework.data.mongodb.core.index.CompoundIndex
 import org.springframework.data.mongodb.core.index.CompoundIndexes
 import org.springframework.data.mongodb.core.mapping.Document as MongoDocument
@@ -57,5 +58,11 @@ class EducationProgram(
     var createdAt: LocalDateTime? = null,
 
     @LastModifiedDate
-    var updatedAt: LocalDateTime? = null
+    var updatedAt: LocalDateTime? = null,
+
+    // 낙관적 잠금. save() 는 읽은 version 이 그대로일 때만 덮어쓰고(아니면 OptimisticLockingFailureException → 409),
+    // 그사이 지워진 문서는 다시 만들지 않는다(upsert 하지 않음). 삭제도 읽은 version 이 그대로일 때만 지운다.
+    // 이 필드를 넣기 전에 저장된 문서에는 값이 없다(null) → 고치기 전에 EducationProgramService.findForWrite 가 0 으로 채운다.
+    @Version
+    var version: Long? = null
 )
