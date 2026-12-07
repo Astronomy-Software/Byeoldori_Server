@@ -258,25 +258,24 @@ class PostService(
      */
     @Transactional
     fun detail(postId: Long, user: User? = null, viewer: String? = null): PostResponse {
+        val p = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
+        // 글 타입은 작성 뒤 바뀌지 않고, 교육·후기 부가 정보는 그 타입 글에만 있다 — 다른 타입은 조회하지 않는다
+        val eduPost = if (p.type == PostType.EDUCATION) eduRepo.findById(postId).orElse(null) else null
         // 작성 중(DRAFT) 교육글은 작성자 외에는 없는 글로 취급한다(조회수도 올리지 않음)
-        eduRepo.findById(postId).orElse(null)?.let { ep ->
-            if (ep.status == EducationStatus.DRAFT && ep.post.author.id != user?.id) {
-                throw NotFoundException(ErrorCode.POST_NOT_FOUND)
-            }
+        if (eduPost != null && eduPost.status == EducationStatus.DRAFT && p.author.id != user?.id) {
+            throw NotFoundException(ErrorCode.POST_NOT_FOUND)
         }
-        val found = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
         // 작성자 본인 조회는 조회수에 넣지 않는다 — 웹 수정 화면이 폼을 채우려고 이 API 를 부르고
         // 저장 뒤 상세로 다시 오면서 수정 한 번에 +2 되어 인기글(viewCount 정렬) 순위가 올라갔다.
         // 같은 조회자는 24시간에 한 번만 센다(새로고침·반복 호출로 순위를 올리지 못하게). 글이 있는 것을 확인한 뒤에 기록한다.
-        if (viewer != null && found.author.id != user?.id && viewCounter.firstView(postId, viewer)) {
-            increaseViewCountOrRelease(postId, viewer)
-        }
-
-        // 증가 쿼리가 영속성 컨텍스트를 비우므로 다시 읽어 최신 조회수를 돌려준다
-        val p = postRepo.findById(postId).orElseThrow { NotFoundException(ErrorCode.POST_NOT_FOUND) }
+        val counted = viewer != null && p.author.id != user?.id && viewCounter.firstView(postId, viewer)
+        if (counted) increaseViewCountOrRelease(postId, viewer!!)
+        // 증가는 DB 에서 원자적으로 하고 영속성 컨텍스트는 비우지 않는다. p.viewCount 는 증가 전 값이라
+        // 이번 조회를 센 경우 응답에만 1 을 더한다(글·작성자를 다시 읽지 않는다)
+        val viewCount = p.viewCount + if (counted) 1 else 0
         val images = imgRepo.findAllByPostIdOrderBySortOrderAsc(postId).map { it.url }
 
-        val review = reviewRepo.findById(postId).orElse(null)?.let {
+        val review = (if (p.type == PostType.REVIEW) reviewRepo.findById(postId).orElse(null) else null)?.let {
             val targets: List<String> = contentTargetService
                 .listTargetsOf(ContentType.REVIEW, postId)
                 .sortedBy { t -> t.sortOrder }
@@ -292,7 +291,7 @@ class PostService(
                 score = it.score
             )
         }
-        val education = eduRepo.findById(postId).orElse(null)?.let { ep ->
+        val education = eduPost?.let { ep ->
             val targets = contentTargetService
                 .listTargetsOf(ContentType.EDUCATION, postId)
                 .sortedBy { t -> t.sortOrder }
@@ -311,7 +310,7 @@ class PostService(
         return PostResponse(
             id = p.id!!, type = p.type, title = p.title, content = p.content, authorId = p.author.id,
             authorNickname = p.author.nickname, authorProfileImageUrl = if (user != null) p.author.profileImageUrl else null, images = images,
-            review = review, education = education, viewCount = p.viewCount, likeCount = p.likeCount,
+            review = review, education = education, viewCount = viewCount, likeCount = p.likeCount,
             commentCount = p.commentCount, createdAt = p.createdAt, updatedAt = p.updatedAt, liked = liked
         )
     }

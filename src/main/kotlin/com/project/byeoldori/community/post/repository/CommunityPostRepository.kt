@@ -68,7 +68,9 @@ interface CommunityPostRepository : JpaRepository<CommunityPost, Long> {
     @Query("SELECT SUM(p.likeCount) FROM ReviewPost r JOIN r.post p WHERE r.observationSite.id = :siteId")
     fun sumLikesBySiteId(@Param("siteId") siteId: Long): Long?
 
-    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    // 영속성 컨텍스트를 비우지 않는다(clearAutomatically 없음) — 비우면 상세 조회가 글·작성자·권한을 다시 읽어야 했다.
+    // 그래서 이 트랜잭션에서 이미 읽은 엔티티의 viewCount 는 증가 전 값이다. 호출자(PostService.detail)가 응답에 +1 한다.
+    @Modifying(flushAutomatically = true)
     @Query("update CommunityPost p set p.viewCount = p.viewCount + 1 where p.id = :postId")
     fun increaseViewCount(@Param("postId") postId: Long): Int
 
