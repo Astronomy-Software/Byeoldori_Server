@@ -52,6 +52,25 @@ class EducationProgramService(
         repo.findById(id).orElseThrow { NotFoundException(ErrorCode.EDU_PROGRAM_NOT_FOUND) }
 
     /**
+     * 고쳐서 save() 할 문서를 읽는다. save()·delete() 는 @Version 으로 "읽은 뒤 아무도 안 고쳤을 때만" 반영된다
+     * → 작성자 수정과 관리자 발행·반려가 겹쳐도 한쪽 변경이 조용히 사라지지 않고(늦은 쪽 409), 지운 문서가 되살아나지 않는다.
+     * @Version 을 넣기 전에 저장된 문서는 version 이 없어(null) save() 가 새 문서로 보고 insert(_id 중복)하므로,
+     * 값이 없을 때만 0 으로 채운다. 그사이 다른 요청이 먼저 고쳤으면 아래 save() 가 충돌로 끝난다.
+     */
+    private fun findForWrite(id: String): EducationProgram {
+        val p = findOrThrow(id)
+        if (p.version == null) {
+            mongoTemplate.updateFirst(
+                Query(Criteria.where("_id").`is`(id).and("version").`is`(null)),
+                Update().set("version", 0L),
+                EducationProgram::class.java
+            )
+            p.version = 0L
+        }
+        return p
+    }
+
+    /**
      * 작성자 표시 이름은 응답 시점의 users 에서 가져온다.
      * 저장된 authorName 은 생성 시점 닉네임이라, 탈퇴하거나 닉네임을 바꿔도 공개 목록에 옛 닉네임이 계속 노출됐다.
      * 탈퇴(또는 없는) 계정은 게시글처럼 "탈퇴한 사용자"로 보여준다.
@@ -131,7 +150,7 @@ class EducationProgramService(
     }
 
     fun update(id: String, req: UpdateProgramRequest, user: User): ProgramDetailResponse {
-        val p = findOrThrow(id)
+        val p = findForWrite(id)
         if (p.authorId != user.id) throw ForbiddenException()
         if (p.status != ProgramStatus.DRAFT && p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("작성 중(DRAFT)이거나 검수 대기(PREVIEW) 상태에서만 수정할 수 있습니다.")
@@ -158,7 +177,7 @@ class EducationProgramService(
 
     /** DRAFT → PREVIEW (작성자 본인) */
     fun submit(id: String, user: User): ProgramDetailResponse {
-        val p = findOrThrow(id)
+        val p = findForWrite(id)
         if (p.authorId != user.id) throw ForbiddenException()
         if (p.status != ProgramStatus.DRAFT) {
             throw InvalidInputException("작성 중(DRAFT) 상태에서만 검수 요청을 할 수 있습니다.")
@@ -173,7 +192,7 @@ class EducationProgramService(
      * moderation.required(전역) 가 true 면 ADMIN 만, false 면 작성자 본인도 발행 가능.
      */
     fun publish(id: String, user: User): ProgramDetailResponse {
-        val p = findOrThrow(id)
+        val p = findForWrite(id)
         if (p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("검수 대기(PREVIEW) 상태에서만 발행할 수 있습니다.")
         }
@@ -194,7 +213,7 @@ class EducationProgramService(
     /** PREVIEW → DRAFT (ADMIN 반려) */
     fun reject(id: String, user: User, reason: String? = null): ProgramDetailResponse {
         if (!isAdmin(user)) throw ForbiddenException("관리자만 반려할 수 있습니다.")
-        val p = findOrThrow(id)
+        val p = findForWrite(id)
         if (p.status != ProgramStatus.PREVIEW) {
             throw InvalidInputException("검수 대기(PREVIEW) 상태에서만 반려할 수 있습니다.")
         }
@@ -232,6 +251,7 @@ class EducationProgramService(
     fun delete(id: String, user: User) {
         val p = findOrThrow(id)
         if (p.authorId != user.id && !isAdmin(user)) throw ForbiddenException()
+        // 읽은 version 이 그대로일 때만 지운다(그사이 수정·발행됐으면 409, 응시 기록·게시글 연결도 그대로 둔다)
         repo.delete(p)
         // 응시 기록은 프로그램 없이는 의미가 없다(통계·이력 제목도 못 붙인다)
         p.id?.let {
