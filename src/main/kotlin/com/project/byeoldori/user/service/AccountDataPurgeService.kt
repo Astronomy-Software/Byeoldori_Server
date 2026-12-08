@@ -20,6 +20,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * - 관측 일정(observation_event: 제목·메모·위치)과 대상 천체 태그(content_target EVENT), 일정 사진(calendar_image).
  *   사진 파일은 CalendarService.delete 와 같은 규칙으로, 본인이 올렸고 더는 참조되지 않는 것만 커밋 후 지운다.
+ * - 올린 사진의 촬영 위치·시각(uploaded_file.latitude·longitude·taken_at). 업로더 기록 행은 남긴다.
  * - 즐겨찾기 관측지(user_saved_sites: 직접 지정한 좌표·이름), 받은 알림(notifications).
  * - 교육 퀴즈 응시 기록(MongoDB). JPA 트랜잭션에 묶이지 않으므로 커밋이 성공한 뒤에 지운다
  *   (롤백돼 계정이 살아 있는데 기록만 사라지는 일 방지).
@@ -50,6 +51,8 @@ class AccountDataPurgeService(
             // 사진 행을 지운 같은 트랜잭션 안에서 호출해야 "더는 참조되지 않음" 판단이 맞다
             uploadedFiles.deleteOwnedUnreferencedAfterCommit(eventPhotos.map { it.url }, userId)
         }
+        // 올린 사진들의 촬영 위치·시각(EXIF GPS 보관분). 업로더 기록 자체는 파일 정리 근거로 남긴다
+        uploadedFiles.clearPhotoLocations(userId)
         savedSites.deleteAllByUserId(userId)
         notifications.deleteAllByUserId(userId)
         deleteQuizAttemptsAfterCommit(userId)

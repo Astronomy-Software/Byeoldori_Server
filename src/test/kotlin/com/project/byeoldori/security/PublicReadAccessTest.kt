@@ -66,6 +66,7 @@ class PublicReadAccessTest {
         SecurityConfig::class, JwtAuthenticationFilter::class, RateLimitFilter::class, ClientIpResolver::class,
         PublicReadRateLimitFilter::class, PublicReadRateLimitFilterRegistration::class,
         PostController::class, CommentController::class, ObservationSiteController::class, UserSavedSiteController::class,
+        com.project.byeoldori.community.common.controller.PhotoLocationController::class,
         com.project.byeoldori.common.web.GlobalExceptionHandler::class,
     )
     @org.springframework.data.web.config.EnableSpringDataWebSupport
@@ -84,6 +85,7 @@ class PublicReadAccessTest {
     @MockitoBean lateinit var savedSiteService: UserSavedSiteService
     @MockitoBean lateinit var userLookup: CachedUserLookupService
     @MockitoBean lateinit var viewCounter: com.project.byeoldori.community.post.service.PostViewCounter
+    @MockitoBean lateinit var uploadedFiles: com.project.byeoldori.community.common.service.UploadedFileService
 
     @Autowired lateinit var context: WebApplicationContext
     @Autowired lateinit var objectMapper: ObjectMapper
@@ -256,6 +258,38 @@ class PublicReadAccessTest {
             assertThat(keys).describedAs(sample.javaClass.simpleName)
                 .doesNotContain("name", "realName", "userName", "authorName")
                 .contains("authorNickname")
+        }
+    }
+
+    @Test
+    fun `내 사진 촬영 위치는 비로그인·깨진 토큰이면 401, 로그인하면 본인 id 로만 조회한다`() {
+        val fileUrl = "http://localhost:8080/files/2026/12/08/x.jpg"
+        val one = "/users/me/photo-locations?url=$fileUrl"
+        for (path in listOf("/users/me/photo-locations", one)) {
+            assertThat(status(HttpMethod.GET, path)).describedAs(path).isEqualTo(401)
+            assertThat(status(HttpMethod.GET, path, "not-a-jwt")).describedAs(path).isEqualTo(401)
+        }
+        org.mockito.Mockito.verifyNoInteractions(uploadedFiles)
+
+        val token = jwt.generateAccessToken("alice@test.com")
+        assertThat(status(HttpMethod.GET, one, token)).isEqualTo(200)
+        verify(uploadedFiles).photoLocationOf(fileUrl, 1L)
+        assertThat(status(HttpMethod.GET, "/users/me/photo-locations?page=0&size=20", token)).isEqualTo(200)
+        verify(uploadedFiles).myPhotoLocations(1L, 0, 20)
+    }
+
+    @Test
+    fun `공개 응답(글·댓글·목록) JSON 에 촬영 위치 필드가 없다`() {
+        val now = LocalDateTime.now()
+        listOf<Any>(
+            samplePost(),
+            CommentResponse(1, 1, "n", null, "c", now, null, 0, false, 0),
+            PostSummaryResponse(1, PostType.REVIEW, "t", 1, "n", null, null, null, 0, 0, 0, now),
+        ).forEach { sample ->
+            val keys = mutableSetOf<String>()
+            collectKeys(objectMapper.valueToTree(sample), keys)
+            assertThat(keys).describedAs(sample.javaClass.simpleName)
+                .doesNotContain("latitude", "longitude", "takenAt", "location")
         }
     }
 

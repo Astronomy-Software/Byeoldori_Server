@@ -1,6 +1,7 @@
 package com.project.byeoldori.community.common.domain
 
 import jakarta.persistence.*
+import java.math.BigDecimal
 import java.time.LocalDateTime
 
 /**
@@ -32,4 +33,17 @@ class UploadedFile(
 
     @Column(name = "created_at", nullable = false, updatable = false)
     val createdAt: LocalDateTime = LocalDateTime.now(),
+
+    // 사진 원본 EXIF 의 촬영 위치·시각(V14). 공개 파일에서는 지우고 여기에만 보관한다.
+    // 올린 본인(GET /users/me/photo-locations)과 서버 내부만 읽는다. 공개 응답에 넣지 말 것.
+    // 파일 기록을 지우면 함께 사라지고, 탈퇴하면 AccountDataPurgeService 가 비운다.
+    @Column(name = "latitude", precision = 9, scale = 6)
+    val latitude: BigDecimal? = null,
+
+    @Column(name = "longitude", precision = 9, scale = 6)
+    val longitude: BigDecimal? = null,
+
+    /** 카메라가 기록한 촬영 시각(현지 시각, 시간대 정보 없음) */
+    @Column(name = "taken_at")
+    val takenAt: LocalDateTime? = null,
 )
