@@ -110,4 +110,43 @@ class AccessTokenVersionTest {
         `when`(lookup.findByEmail("u@test.com")).thenReturn(user(1))
         assertThat(run("GET", "/users/me", legacyAccessToken()).first.status).isEqualTo(401)
     }
+
+    @Test
+    fun `uid 가 이메일로 찾은 계정과 다르면 거부한다(탈퇴 뒤 같은 이메일로 새로 만든 계정)`() {
+        // id=1 이던 계정이 탈퇴하고 같은 이메일로 id=9 계정이 생긴 상황. 새 계정의 버전은 0 이라 tv 로는 못 거른다
+        val replacement = User(id = 9, email = "u@test.com", passwordHash = "x", name = "새", phone = "010")
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(replacement)
+
+        assertThat(run("GET", "/users/me", jwt.generateAccessToken("u@test.com", 0, userId = 1)).first.status).isEqualTo(401)
+        SecurityContextHolder.clearContext()
+        assertThat(run("GET", "/users/me", jwt.generateAccessToken("u@test.com", 0, userId = 9)).first.status).isEqualTo(200)
+    }
+
+    @Test
+    fun `uid 가 없는 예전 토큰은 받되, 계정이 그 토큰보다 나중에 만들어졌으면 거부한다`() {
+        val legacy = legacyAccessToken() // 지금 발급
+        val older = user(0).apply { createdAt = java.time.LocalDateTime.now().minusDays(30) }
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(older)
+        assertThat(run("GET", "/users/me", legacy).first.status).isEqualTo(200)
+
+        SecurityContextHolder.clearContext()
+        val newer = user(0).apply { createdAt = java.time.LocalDateTime.now().plusMinutes(5) }
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(newer)
+        assertThat(run("GET", "/users/me", legacy).first.status).isEqualTo(401)
+    }
+
+    @Test
+    fun `토큰 재발급 주소(POST auth-token)는 끊긴 access 토큰이 함께 와도 필터에서 막지 않고 인증 없이 넘긴다`() {
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(user(1))
+        listOf(jwt.generateAccessToken("u@test.com", 0, userId = 1), "not-a-jwt").forEach { stale ->
+            SecurityContextHolder.clearContext()
+            val (res, chain) = run("POST", "/auth/token", stale)
+            assertThat(res.status).isEqualTo(200)
+            assertThat(chain.request).isNotNull()
+            assertThat(SecurityContextHolder.getContext().authentication).isNull()
+        }
+        // 다른 주소는 그대로 401
+        SecurityContextHolder.clearContext()
+        assertThat(run("POST", "/auth/token/other", jwt.generateAccessToken("u@test.com", 0, userId = 1)).first.status).isEqualTo(401)
+    }
 }

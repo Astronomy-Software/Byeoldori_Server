@@ -41,9 +41,12 @@ class JwtUtil(
         false
     }
 
-    /** tokenVersion 은 발급 시점의 users.token_version. 필터가 현재 값과 다르면 거부한다(로그아웃·비밀번호 변경 뒤 끊기). */
-    fun generateAccessToken(email: String, tokenVersion: Int = 0): String =
-        buildToken(email, accessExpMs, "access", tokenVersion)
+    /**
+     * tokenVersion 은 발급 시점의 users.token_version. 필터가 현재 값과 다르면 거부한다(로그아웃·비밀번호 변경 뒤 끊기).
+     * userId 는 uid 클레임으로 넣는다. subject(email)는 탈퇴 뒤 같은 이메일로 새 계정이 생길 수 있어, 필터가 uid 로 계정을 확인한다.
+     */
+    fun generateAccessToken(email: String, tokenVersion: Int = 0, userId: Long? = null): String =
+        buildToken(email, accessExpMs, "access", tokenVersion, userId)
 
     fun generateRefreshToken(email: String): String =
         buildToken(email, refreshExpMs, "refresh")
@@ -62,13 +65,20 @@ class JwtUtil(
     fun extractTokenVersion(token: String): Int =
         (parser().parseClaimsJws(token).body[TOKEN_VERSION_CLAIM] as? Number)?.toInt() ?: 0
 
+    /** access 토큰의 uid 클레임(계정 id). 이 클레임을 넣기 전에 발급된 토큰(최대 1시간 남음)은 null. */
+    fun extractUserId(token: String): Long? =
+        (parser().parseClaimsJws(token).body[USER_ID_CLAIM] as? Number)?.toLong()
+
+    fun extractIssuedAt(token: String): java.time.Instant? =
+        parser().parseClaimsJws(token).body.issuedAt?.toInstant()
+
     fun isTokenType(token: String, expected: String): Boolean {
         val typ = Jwts.parserBuilder().setSigningKey(key).build()
             .parseClaimsJws(token).body["typ"] as? String
         return typ == expected
     }
 
-    private fun buildToken(email: String, ttlMs: Long, typ: String, tokenVersion: Int? = null): String {
+    private fun buildToken(email: String, ttlMs: Long, typ: String, tokenVersion: Int? = null, userId: Long? = null): String {
         val now = LocalDateTime.now(zoneId)
         val exp = now.plus(Duration.ofMillis(ttlMs))
         val nowDate = Date.from(now.atZone(zoneId).toInstant())
@@ -84,10 +94,12 @@ class JwtUtil(
             .claim("typ", typ) // "access" | "refresh"
         // refresh 는 DB 의 세션 행으로 폐기하므로 버전을 넣지 않는다
         tokenVersion?.let { builder.claim(TOKEN_VERSION_CLAIM, it) }
+        userId?.let { builder.claim(USER_ID_CLAIM, it) }
         return builder.signWith(key, SignatureAlgorithm.HS256).compact()
     }
 
     companion object {
         const val TOKEN_VERSION_CLAIM = "tv"
+        const val USER_ID_CLAIM = "uid"
     }
 }

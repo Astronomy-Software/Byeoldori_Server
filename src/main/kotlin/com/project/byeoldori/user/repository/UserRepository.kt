@@ -75,4 +75,12 @@ interface UserRepository : JpaRepository<User, Long> {
     @Modifying(flushAutomatically = true)
     @Query(value = "UPDATE users SET token_version = token_version + 1 WHERE id = :id", nativeQuery = true)
     fun bumpTokenVersion(@Param("id") id: Long): Int
+
+    /**
+     * access 토큰에 넣을 현재 토큰 버전을 행 잠금 읽기로 가져온다. 진행 중인 bumpTokenVersion(로그아웃 등)이 있으면 그 커밋을 기다려
+     * 올라간 값을 읽고, 이 트랜잭션이 끝나기 전에는 새 bump 가 끼어들지 못한다(발급과 폐기를 직렬화).
+     * 일반 읽기는 트랜잭션 시작 때의 스냅샷을 보므로, 그사이 커밋된 로그아웃을 놓치고 곧바로 거부될 토큰을 줄 수 있었다.
+     */
+    @Query(value = "SELECT token_version FROM users WHERE id = :id FOR UPDATE", nativeQuery = true)
+    fun lockTokenVersion(@Param("id") id: Long): Int
 }

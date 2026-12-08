@@ -235,14 +235,36 @@ class UserServiceTokenTest {
     }
 
     @Test
-    fun `로그인·재발급한 access 토큰에는 지금의 토큰 버전이 들어간다`() {
-        me.tokenVersion = 3
+    fun `로그인·재발급·유예 재발급의 access 토큰에는 잠금 읽기로 가져온 지금의 토큰 버전과 계정 id 가 들어간다`() {
+        // 엔티티에 남은 값(트랜잭션 시작 때 읽은 값)이 아니라 잠금 읽기 결과를 써야 한다
+        me.tokenVersion = 0
+        `when`(userRepository.lockTokenVersion(42)).thenReturn(3)
         val auth = login()
         assertThat(jwt.extractTokenVersion(auth.accessToken)).isEqualTo(3)
+        assertThat(jwt.extractUserId(auth.accessToken)).isEqualTo(42L)
 
-        me.tokenVersion = 4 // 다른 기기에서 로그아웃해 버전이 올라간 뒤의 재발급
-        assertThat(jwt.extractTokenVersion(service.reissue(auth.refreshToken).accessToken)).isEqualTo(4)
-        me.tokenVersion = 0
+        `when`(userRepository.lockTokenVersion(42)).thenReturn(4) // 다른 기기에서 로그아웃해 버전이 올라간 뒤의 재발급
+        val renewed = service.reissue(auth.refreshToken)
+        assertThat(jwt.extractTokenVersion(renewed.accessToken)).isEqualTo(4)
+        assertThat(jwt.extractUserId(renewed.accessToken)).isEqualTo(42L)
+
+        `when`(userRepository.lockTokenVersion(42)).thenReturn(5) // 같은 옛 토큰으로 다른 탭이 유예 안에 재발급
+        val grace = service.reissue(auth.refreshToken)
+        assertThat(grace.refreshToken).isEqualTo(renewed.refreshToken)
+        assertThat(jwt.extractTokenVersion(grace.accessToken)).isEqualTo(5)
+        verify(userRepository, org.mockito.Mockito.times(3)).lockTokenVersion(42)
+    }
+
+    @Test
+    fun `로그아웃과 재발급이 겹쳐 제시한 refresh 가 방금 회전됐으면 이어진 세션 행을 지운다`() {
+        val pc = login()
+        val phone = login()
+        val renewed = service.reissue(pc.refreshToken) // 같은 기기의 다른 요청이 먼저 회전
+
+        service.logout(pc.refreshToken) // 로그아웃은 회전 전 토큰을 들고 옴
+
+        assertThat(rows.map { it.tokenHash }).containsExactly(TokenHasher.sha256Hex(phone.refreshToken))
+        assertThatThrownBy { service.reissue(renewed.refreshToken) }.isInstanceOf(UnauthorizedException::class.java)
     }
 
     @Test

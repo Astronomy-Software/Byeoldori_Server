@@ -40,7 +40,9 @@ class JwtAuthenticationFilter(
         val authHeader = request.getHeader("Authorization")
 
         // 헤더에서 토큰을 추출 "Bearer eyJ..." 형식에서 토큰만 잘라냄
-        val token = extractToken(authHeader)
+        // 토큰 재발급(POST /auth/token)은 refresh 자격(쿠키·본문)으로만 판단한다. 다른 기기의 로그아웃 등으로 끊긴 access 토큰이
+        // 함께 와도 여기서 401 로 막지 않고 보지 않는다(인증 정보를 설정하지 않을 뿐이라 권한이 늘지는 않는다).
+        val token = if (isTokenRefreshRequest(request)) null else extractToken(authHeader)
 
         // 토큰이 존재할 경우에만 검증 시도
         // 토큰이 거부된 사유. 다음 필터 호출은 try 밖에서 한 번만 한다(다운스트림 예외가 JWT catch 에 걸리지 않도록).
@@ -61,6 +63,12 @@ class JwtAuthenticationFilter(
                     // 사용자 조회는 요청마다 DB 를 보므로(CachedUserLookupService) 올린 값이 바로 반영된다.
                     if (found != null && jwtUtil.extractTokenVersion(token) != found.tokenVersion) {
                         logger.info("토큰 버전이 달라 access 토큰을 거부 - userId: ${found.id}")
+                        rejection = "유효하지 않은 토큰입니다."
+                    }
+                    // uid(계정 id)가 이메일로 찾은 계정과 다르면 거부한다(탈퇴 뒤 같은 이메일로 새로 만든 계정 등).
+                    // uid 가 없는 예전 토큰(배포 전 발급, 최대 1시간)은 받되, 계정이 그 토큰보다 나중에 만들어졌으면 거부한다.
+                    if (found != null && rejection == null && !belongsTo(token, found)) {
+                        logger.info("토큰의 계정이 달라 access 토큰을 거부 - userId: ${found.id}")
                         rejection = "유효하지 않은 토큰입니다."
                     }
                     found?.takeIf { rejection == null }
@@ -109,6 +117,18 @@ class JwtAuthenticationFilter(
         filterChain.doFilter(request, response)
     }
 
+    private fun belongsTo(token: String, user: com.project.byeoldori.user.entity.User): Boolean {
+        val uid = jwtUtil.extractUserId(token)
+        if (uid != null) return uid == user.id
+        val issuedAt = jwtUtil.extractIssuedAt(token) ?: return false
+        // createdAt 은 JVM 기본 시간대의 LocalDateTime.now() 로 기록된다. iat 는 초 단위로 잘리므로 1초 여유를 둔다
+        val created = user.createdAt.atZone(java.time.ZoneId.systemDefault()).toInstant()
+        return !issuedAt.plusSeconds(1).isBefore(created)
+    }
+
+    private fun isTokenRefreshRequest(request: HttpServletRequest): Boolean =
+        request.method == "POST" && request.requestURI.removePrefix(request.contextPath ?: "").trimEnd('/') == TOKEN_REFRESH_PATH
+
     // 토큰 추출
     private fun extractToken(header: String?): String? {
         return if (header != null && header.startsWith("Bearer ")) {
@@ -121,5 +141,9 @@ class JwtAuthenticationFilter(
         response.contentType = MediaType.APPLICATION_JSON_VALUE
         response.characterEncoding = StandardCharsets.UTF_8.name()
         objectMapper.writeValue(response.writer, ApiResponse.fail<Unit>(message))
+    }
+
+    private companion object {
+        const val TOKEN_REFRESH_PATH = "/auth/token"
     }
 }

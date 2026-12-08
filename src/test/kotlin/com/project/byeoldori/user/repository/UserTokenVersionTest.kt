@@ -39,6 +39,15 @@ class UserTokenVersionTest @Autowired constructor(
     }
 
     @Test
+    fun `lockTokenVersion 은 영속성 컨텍스트의 옛 값이 아니라 DB 의 현재 값을 읽는다`() {
+        val u = em.persist(User(email = "tv4@test.com", passwordHash = "x", name = "u", phone = "010"))
+        em.flush()
+        userRepository.bumpTokenVersion(u.id)
+        assertThat(u.tokenVersion).isZero() // 엔티티는 옛 값
+        assertThat(userRepository.lockTokenVersion(u.id)).isEqualTo(1)
+    }
+
+    @Test
     fun `먼저 읽어 둔 엔티티를 나중에 저장해도 올린 버전이 되돌아가지 않는다`() {
         val u = em.persist(User(email = "tv2@test.com", passwordHash = "x", name = "u", phone = "010", nickname = "전"))
         em.flush()

@@ -216,7 +216,8 @@ class UserService(
 
         if (!stored.isActive()) throw UnauthorizedException("리프레시 토큰이 만료되었거나 폐기되었습니다.")
 
-        val newAccess = jwt.generateAccessToken(email, user.tokenVersion)
+        // 세션 행을 잠근 뒤 토큰 버전을 잠금 읽기로 가져온다(그사이 커밋된 다른 기기 로그아웃을 반영)
+        val newAccess = jwt.generateAccessToken(email, userRepository.lockTokenVersion(user.id), user.id)
         val newRefresh = jwt.generateRefreshToken(email)
 
         stored.tokenHash = TokenHasher.sha256Hex(newRefresh)
@@ -241,7 +242,7 @@ class UserService(
             .orElse(null)
             ?.takeIf { it.user.id == user.id && it.isActive() }
             ?: throw UnauthorizedException("리프레시 토큰이 일치하지 않습니다.")
-        val newAccess = jwt.generateAccessToken(email, user.tokenVersion)
+        val newAccess = jwt.generateAccessToken(email, userRepository.lockTokenVersion(user.id), user.id)
         return AuthResponseDto.of(
             newAccess, successor,
             jwt.extractExpiration(newAccess).atZone(zone).toInstant(),
@@ -252,13 +253,23 @@ class UserService(
     // refreshToken 이 있으면 그 기기의 세션만 끝내고, 없으면(토큰을 보내지 않는 클라이언트) 모든 세션을 끝낸다.
     // 어느 쪽이든 토큰 버전을 올려 지금까지 발급된 access 토큰을 끊는다. 다른 기기는 다음 요청에서 401 을 받고
     // 자기 refresh 로 새 access 토큰을 받는다(세션이 남아 있으므로 로그아웃되지 않는다).
+    //
+    // 세션 행은 회전해도 같은 행(id)이 이어지고 해시만 바뀐다. 로그아웃과 같은 세션의 재발급이 겹쳐 제시한 토큰이 방금 회전됐으면
+    // 해시로는 0 건이 되므로, 회전 기록(RefreshRotationGrace, 30초·이 인스턴스 메모리)에서 후속 토큰을 찾아 그 행을 지운다.
+    // 한계: 회전 기록이 없으면(30초가 지났거나 재시작·블루그린 전환 직후) 이어진 세션을 찾지 못한다. 그때도 access 토큰은
+    // 토큰 버전으로 끊기지만, 회전된 새 refresh 를 가진 쪽은 계속 재발급할 수 있다(세션 행에 고정 식별자를 노출하지 않으므로).
     @Transactional
     fun logout(refreshToken: String? = null) {
         val user = currentUserResolver.getUser()
         if (refreshToken.isNullOrBlank()) {
             refreshTokenRepo.deleteByUserId(user.id)
         } else {
-            refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, TokenHasher.sha256Hex(refreshToken))
+            val hash = TokenHasher.sha256Hex(refreshToken)
+            if (refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, hash) == 0) {
+                rotationGrace.successorOf(hash, user.id)?.let { successor ->
+                    refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, TokenHasher.sha256Hex(successor))
+                }
+            }
         }
         userRepository.bumpTokenVersion(user.id)
         cachedUserLookupService.evictByEmail(user.email)
@@ -675,7 +686,6 @@ class UserService(
     }
 
     private fun issueTokensAndGetResponse(user: User): AuthResponseDto {
-        val access = jwt.generateAccessToken(user.email, user.tokenVersion)
         val refresh = jwt.generateRefreshToken(user.email)
         val hash = TokenHasher.sha256Hex(refresh)
         val exp = jwt.extractExpiration(refresh)
@@ -686,6 +696,8 @@ class UserService(
         if (userRepository.updateLastLoginAt(user.id, LocalDateTime.now(), user.passwordHash) == 0) {
             throw InvalidInputException(LOGIN_FAILED_MESSAGE)
         }
+        // 사용자 행을 잠근 뒤 토큰 버전을 잠금 읽기로 가져와 access 토큰에 넣는다(그사이 커밋된 로그아웃·비밀번호 변경을 반영)
+        val access = jwt.generateAccessToken(user.email, userRepository.lockTokenVersion(user.id), user.id)
 
         // 로그인마다 새 세션 행을 만든다(다른 기기의 세션은 그대로 유지).
         // 만료·폐기된 행은 지우고, 세션이 상한을 넘으면 가장 오래된 것부터 끝낸다.
