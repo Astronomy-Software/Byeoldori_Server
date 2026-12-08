@@ -55,13 +55,24 @@ class UserSavedSiteService(
                     customLongitude = request.longitude
                 )
                 val newSavedSite = savedSiteRepo.save(newCustomSite)
-                SiteToggleResponse(isSaved = true, savedSiteId = newSavedSite.id)
+                // 임의 장소에는 UNIQUE 가 없어, 동시에 두 요청이 모두 "없음"을 보고 저장하면 같은 좌표가 두 행이 된다.
+                // 저장 직후 다시 읽어 가장 먼저 만들어진 행만 남기고 나머지를 지운다(양쪽 요청이 같은 행을 돌려받는다).
+                val kept = dedupeCustomSite(user, request.latitude, request.longitude) ?: newSavedSite.id
+                SiteToggleResponse(isSaved = true, savedSiteId = kept)
             }
         }
         // 요청 정보가 잘못된 경우
         else {
             throw InvalidInputException("관측지 ID 또는 좌표 정보가 필요합니다.")
         }
+    }
+
+    private fun dedupeCustomSite(user: User, latitude: Double, longitude: Double): Long? {
+        val rows = savedSiteRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(user, latitude, longitude)
+        if (rows.size < 2) return rows.firstOrNull()?.id
+        val keep = rows.minOf { it.id }
+        savedSiteRepo.deleteByIdIn(rows.map { it.id }.filter { it != keep })
+        return keep
     }
 
     // 동시에 들어온 다른 요청이 먼저 저장했으면 그 행을 그대로 돌려준다(이미 저장된 상태 = 성공).

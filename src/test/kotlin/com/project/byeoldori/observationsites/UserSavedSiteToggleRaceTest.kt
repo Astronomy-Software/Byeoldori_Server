@@ -63,4 +63,25 @@ class UserSavedSiteToggleRaceTest @Autowired constructor(
         assertThat(service.toggleSite(me, SiteToggleRequest(latitude = 36.5, longitude = 127.5)).isSaved).isFalse()
         assertThat(saved.findAllByUser(me)).isEmpty()
     }
+
+    @Test
+    fun `같은 좌표 저장이 동시에 들어오면 한 행만 남고 두 요청이 같은 행을 돌려받는다`() {
+        val me = users.save(User(email = "toggle-custom-race@test.com", passwordHash = "x", name = "나", phone = "010"))
+        cleanups += { users.deleteById(me.id) }
+        cleanups += { saved.deleteByIdIn(saved.findAllByUser(me).map { it.id }) }
+        // 다른 요청이 먼저 저장했는데, 이 요청의 첫 조회는 아직 그 행을 보지 못한 상황
+        val earlier = saved.save(UserSavedSite(user = me, customName = "먼저", customLatitude = 35.5, customLongitude = 126.5))
+        var firstLookup = true
+        val stale = object : UserSavedSiteRepository by saved {
+            override fun findAllByUserAndCustomLatitudeAndCustomLongitude(user: User, latitude: Double, longitude: Double): List<UserSavedSite> =
+                if (firstLookup) { firstLookup = false; emptyList() }
+                else saved.findAllByUserAndCustomLatitudeAndCustomLongitude(user, latitude, longitude)
+        }
+
+        val res = UserSavedSiteService(stale, sites).toggleSite(me, SiteToggleRequest(name = "나중", latitude = 35.5, longitude = 126.5))
+
+        assertThat(res.isSaved).isTrue()
+        assertThat(res.savedSiteId).isEqualTo(earlier.id)
+        assertThat(saved.findAllByUser(me).map { it.id }).containsExactly(earlier.id)
+    }
 }
