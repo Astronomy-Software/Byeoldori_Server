@@ -94,7 +94,8 @@ class GcsStorageService(
 
     override fun deleteImageByUrl(url: String) {
         val base = publicBaseUrl.trimEnd('/')
-        if (!url.startsWith(base)) {
+        // 접두어만 맞는 형제 주소(.../byeoldori-test-other/...)나 경로 조작 URL 은 우리 객체가 아니므로 건너뛴다
+        if (!StorageService.isUnderPrefix(url, "$base/")) {
             logger.warn("외부 URL이거나 형식이 잘못되어 삭제를 건너뜁니다: {}", url)
             return
         }
