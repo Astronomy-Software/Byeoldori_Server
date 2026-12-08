@@ -46,4 +46,8 @@ class UploadedFile(
     /** 카메라가 기록한 촬영 시각(현지 시각, 시간대 정보 없음) */
     @Column(name = "taken_at")
     val takenAt: LocalDateTime? = null,
+
+    /** 카메라가 기록한 시차(OffsetTimeOriginal, 예: "+09:00"). 없으면 null(시간대 모름) */
+    @Column(name = "taken_at_offset", length = 6)
+    val takenAtOffset: String? = null,
 )

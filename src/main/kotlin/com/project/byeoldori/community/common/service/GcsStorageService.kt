@@ -7,6 +7,7 @@ import com.project.byeoldori.common.exception.InvalidInputException
 import com.project.byeoldori.community.common.util.ImageHeaderReader
 import com.project.byeoldori.community.common.util.ImageMetadataStripper
 import com.project.byeoldori.community.common.util.ImageMagicDetector
+import com.project.byeoldori.community.common.util.PhotoLocationReader
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -31,7 +32,7 @@ class GcsStorageService(
     private val logger = LoggerFactory.getLogger(this::class.java)
     private val storage = StorageOptions.getDefaultInstance().service
 
-    override fun storeImage(file: MultipartFile): String {
+    override fun storeImageWithLocation(file: MultipartFile): StoredUpload {
         if (file.isEmpty) throw InvalidInputException("업로드할 파일이 비어있습니다.")
 
         val declared = (file.contentType ?: "").lowercase()
@@ -60,7 +61,10 @@ class GcsStorageService(
             .build()
 
         // 원본은 공개 URL 로 서빙되므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 올린다(지울 수 없으면 400)
-        storage.create(blobInfo, ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height))
+        // 촬영 위치는 같은 원본 바이트에서 지우기 전에 읽는다(업로드 기록에만 보관, 공개 파일에는 없음)
+        val original = file.bytes
+        val location = PhotoLocationReader.read(original, sniff)
+        storage.create(blobInfo, ImageMetadataStripper.stripForUpload(original, sniff, width, height))
 
         // 썸네일 생성 (400x400, JPEG, EXIF 스트리핑 포함)
         // 원본 스트림에서 만들어야 EXIF Orientation 대로 회전된다(BufferedImage 로는 회전 정보가 사라짐)
@@ -86,7 +90,7 @@ class GcsStorageService(
             logger.warn("썸네일 생성 실패 (원본 업로드는 정상): {}", e.message)
         }
 
-        return "${publicBaseUrl.trimEnd('/')}/$objectName"
+        return StoredUpload("${publicBaseUrl.trimEnd('/')}/$objectName", location)
     }
 
     override fun isOwnUrl(url: String): Boolean =
@@ -111,7 +115,7 @@ class GcsStorageService(
         }
     }
 
-    override fun storeFile(file: MultipartFile): String {
+    override fun storeFileWithLocation(file: MultipartFile): StoredUpload {
         val ext = AttachmentPolicy.validateAndExt(file)
 
         val today = LocalDate.now()
@@ -124,9 +128,10 @@ class GcsStorageService(
         val blobInfo = builder.build()
 
         // 이미지 첨부는 촬영 정보를 지운 바이트로 올린다(지울 수 없으면 400)
-        storage.create(blobInfo, AttachmentPolicy.bytesToStore(file))
+        val prepared = AttachmentPolicy.prepare(file)
+        storage.create(blobInfo, prepared.bytes)
 
-        return "${publicBaseUrl.trimEnd('/')}/$objectName"
+        return StoredUpload("${publicBaseUrl.trimEnd('/')}/$objectName", prepared.location)
     }
 
     override fun storeJson(file: MultipartFile): String {

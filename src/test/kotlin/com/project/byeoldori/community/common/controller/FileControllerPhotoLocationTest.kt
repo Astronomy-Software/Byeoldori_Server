@@ -3,6 +3,7 @@ package com.project.byeoldori.community.common.controller
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.project.byeoldori.community.common.service.StorageService
+import com.project.byeoldori.community.common.service.StoredUpload
 import com.project.byeoldori.community.common.service.UploadedFileService
 import com.project.byeoldori.community.common.util.ExifTestImages
 import com.project.byeoldori.community.common.util.PhotoLocationReader.PhotoLocation
@@ -38,11 +39,11 @@ class FileControllerPhotoLocationTest {
     @Test
     fun `이미지 업로드 - 위치를 기록에 넘기고 응답에는 위치 필드가 없다`() {
         val file = MockMultipartFile("file", "p.jpg", "image/jpeg", ExifTestImages.jpeg(ExifTestImages.gpsTiff()))
-        `when`(storage.storeImage(file)).thenReturn(url)
+        `when`(storage.storeImageWithLocation(file)).thenReturn(StoredUpload(url, expected))
 
         val resp = controller.upload(file, me)
 
-        verify(storage).storeImage(file) // 스토리지가 원본을 받아 메타데이터를 지운다(기존 동작)
+        verify(storage).storeImageWithLocation(file) // 스토리지가 원본 한 벌로 위치를 읽고 메타데이터를 지운다
         verify(uploadedFiles).record(url, 1L, file.size, expected)
         val json = keys(jacksonObjectMapper().findAndRegisterModules().valueToTree(resp))
         assertThat(json).containsExactlyInAnyOrder("success", "message", "data", "code", "url", "filename", "size", "contentType")
@@ -51,13 +52,13 @@ class FileControllerPhotoLocationTest {
     @Test
     fun `첨부 업로드 - 이미지면 위치를 넘기고, 문서면 null`() {
         val photo = MockMultipartFile("file", "p.png", "image/png", ExifTestImages.png(ExifTestImages.gpsTiff(little = true)))
-        `when`(storage.storeFile(photo)).thenReturn(url)
+        `when`(storage.storeFileWithLocation(photo)).thenReturn(StoredUpload(url, expected))
         controller.uploadFile(photo, me)
         verify(uploadedFiles).record(url, 1L, photo.size, expected)
 
         val doc = MockMultipartFile("file", "a.pdf", "application/pdf", "%PDF-1.4 hello".toByteArray())
         val docUrl = "http://localhost:8080/files/attach/2026/12/08/a.pdf"
-        `when`(storage.storeFile(doc)).thenReturn(docUrl)
+        `when`(storage.storeFileWithLocation(doc)).thenReturn(StoredUpload(docUrl, null))
         controller.uploadFile(doc, me)
         verify(uploadedFiles).record(docUrl, 1L, doc.size, null)
     }
@@ -65,14 +66,14 @@ class FileControllerPhotoLocationTest {
     @Test
     fun `위치가 없거나 EXIF 가 깨진 사진도 업로드는 그대로 되고 위치는 null`() {
         val plain = MockMultipartFile("file", "p.jpg", "image/jpeg", ExifTestImages.jpeg(ExifTestImages.tiff(false, gps = null)))
-        `when`(storage.storeImage(plain)).thenReturn(url)
+        `when`(storage.storeImageWithLocation(plain)).thenReturn(StoredUpload(url, null))
         controller.upload(plain, me)
         verify(uploadedFiles).record(url, 1L, plain.size, null)
 
         val broken = ExifTestImages.jpeg(ExifTestImages.gpsTiff()).also { it[40] = 0x7F; it[41] = 0x7F }
         val brokenFile = MockMultipartFile("file", "b.jpg", "image/jpeg", broken)
         val brokenUrl = "http://localhost:8080/files/2026/12/08/b.jpg"
-        `when`(storage.storeImage(brokenFile)).thenReturn(brokenUrl)
+        `when`(storage.storeImageWithLocation(brokenFile)).thenReturn(StoredUpload(brokenUrl, null))
         assertThat(controller.upload(brokenFile, me).data!!.url).isEqualTo(brokenUrl)
     }
 }

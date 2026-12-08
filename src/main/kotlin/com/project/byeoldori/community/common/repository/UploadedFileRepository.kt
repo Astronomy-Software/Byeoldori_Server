@@ -25,8 +25,9 @@ interface UploadedFileRepository : JpaRepository<UploadedFile, Long> {
     /** 탈퇴 시 그 사용자가 올린 파일들의 촬영 위치·시각을 비운다(업로더 기록 자체는 파일 정리 근거로 남긴다). */
     @Modifying(flushAutomatically = true, clearAutomatically = false)
     @Query(
-        "update UploadedFile f set f.latitude = null, f.longitude = null, f.takenAt = null " +
-            "where f.uploaderId = :uploaderId and (f.latitude is not null or f.longitude is not null or f.takenAt is not null)"
+        "update UploadedFile f set f.latitude = null, f.longitude = null, f.takenAt = null, f.takenAtOffset = null " +
+            "where f.uploaderId = :uploaderId and (f.latitude is not null or f.longitude is not null " +
+            "or f.takenAt is not null or f.takenAtOffset is not null)"
     )
     fun clearPhotoLocations(@Param("uploaderId") uploaderId: Long): Int
 }

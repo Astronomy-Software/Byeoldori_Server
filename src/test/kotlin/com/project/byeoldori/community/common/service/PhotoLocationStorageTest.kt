@@ -141,17 +141,35 @@ class PhotoLocationStorageTest @Autowired constructor(
     }
 
     @Test
+    fun `탈퇴한 사용자의 업로드는 업로더 기록만 남기고 위치는 넣지 않는다(시차는 촬영 시각이 있을 때만)`() {
+        val gone = user(8).apply { deletedAt = LocalDateTime.now() }
+        val me = user(9)
+        reload()
+
+        service.record("$base/late.jpg", gone.id, 10, here)
+        service.record("$base/offset.jpg", me.id, 10, here.copy(takenAtOffset = "+09:00"))
+        service.record("$base/offset-no-time.jpg", me.id, 10, here.copy(takenAt = null, takenAtOffset = "+09:00"))
+        reload()
+
+        val late = uploadedRepo.findByUrl("$base/late.jpg")!!
+        assertThat(late.uploaderId).isEqualTo(gone.id)
+        assertThat(listOf(late.latitude, late.longitude, late.takenAt, late.takenAtOffset)).containsOnlyNulls()
+        assertThat(service.photoLocationOf("$base/offset.jpg", me.id).takenAtOffset).isEqualTo("+09:00")
+        assertThat(uploadedRepo.findByUrl("$base/offset-no-time.jpg")!!.takenAtOffset).isNull()
+    }
+
+    @Test
     fun `V14 는 기존 행의 위치를 NULL 로 두고 컬럼을 추가한다`() {
         val sql = File("src/main/resources/db/migration/V14__uploaded_file_photo_location.sql").readLines()
             .filterNot { it.trimStart().startsWith("--") }
             .joinToString("\n").split(";").map { it.trim() }.filter { it.isNotEmpty() }
-        assertThat(sql).hasSize(3)
+        assertThat(sql).hasSize(4)
 
         val me = user(7)
         service.record("$base/old.jpg", me.id, 10)
         reload()
         // 운영처럼 컬럼이 없던 상태를 만든 뒤 V14 를 돌린다(테스트 스키마는 엔티티에서 와서 이미 있다)
-        listOf("latitude", "longitude", "taken_at").forEach {
+        listOf("latitude", "longitude", "taken_at", "taken_at_offset").forEach {
             em.entityManager.createNativeQuery("ALTER TABLE uploaded_file DROP COLUMN $it").executeUpdate()
         }
         sql.forEach { em.entityManager.createNativeQuery(it).executeUpdate() }

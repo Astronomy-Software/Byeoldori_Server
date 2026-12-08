@@ -12,7 +12,10 @@ import java.time.format.ResolverStyle
  *
  * - JPEG: 첫 APP1 "Exif" 세그먼트. PNG: eXIf 청크. WebP: EXIF 청크. GIF 는 EXIF 가 없다.
  * - 좌표가 없거나 깨졌거나 범위를 벗어나거나(0,0) 이거나 GPSStatus 가 V(측정 무효)이면 null.
- * - 촬영 시각은 위치가 있을 때만 함께 돌려준다(카메라 현지 시각, 시간대 정보 없음). 읽을 수 없으면 null.
+ * - 좌표는 도·분·초 RATIONAL 정확히 3개이고 분·초가 60 미만일 때만 받는다.
+ * - 촬영 시각은 위치가 있을 때만 함께 돌려준다. 카메라 현지 시각을 그대로 두고(연도 4자리 1900–9999만),
+ *   OffsetTimeOriginal 이 있으면 시차("+09:00")를 따로 돌려준다(UTC 로 바꾸지 않는다 — 시차가 없는 사진과 뜻이 섞이지 않게).
+ *   형식이 틀리면 시각·시차만 버리고 위치는 그대로 둔다.
  * - 어떤 입력에도 예외를 던지지 않는다(업로드를 막지 않는다). 좌표는 로그에 남기지 않는다.
  */
 object PhotoLocationReader {
@@ -20,11 +23,11 @@ object PhotoLocationReader {
     data class PhotoLocation(
         val latitude: BigDecimal,
         val longitude: BigDecimal,
+        /** 카메라 현지 시각(시간대 정보 없이 찍힌 그대로) */
         val takenAt: LocalDateTime?,
+        /** OffsetTimeOriginal(예: "+09:00"). 있으면 takenAt 의 UTC 기준 시차, 없으면 모름 */
+        val takenAtOffset: String? = null,
     )
-
-    /** EXIF 를 담을 수 있는 형식(ImageMagicDetector 값). GIF 는 없다. */
-    val FORMATS = setOf("jpeg", "png", "webp")
 
     /** format 은 ImageMagicDetector 의 값(jpeg·png·webp·gif). */
     fun read(bytes: ByteArray, format: String?): PhotoLocation? = try {
@@ -99,6 +102,7 @@ object PhotoLocationReader {
     private const val TAG_EXIF_IFD = 0x8769
     private const val TAG_GPS_IFD = 0x8825
     private const val TAG_DATETIME_ORIGINAL = 0x9003
+    private const val TAG_OFFSET_TIME_ORIGINAL = 0x9011
     private const val GPS_LAT_REF = 0x0001
     private const val GPS_LAT = 0x0002
     private const val GPS_LON_REF = 0x0003
@@ -109,6 +113,9 @@ object PhotoLocationReader {
     private const val TYPE_SHORT = 3
     private const val TYPE_LONG = 4
     private const val TYPE_RATIONAL = 5
+
+    private val EXIF_DATETIME_SHAPE = Regex("""\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}""")
+    private val EXIF_OFFSET_SHAPE = Regex("""([+-])(\d{2}):(\d{2})""")
 
     private val EXIF_DATETIME: DateTimeFormatter =
         DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT)
@@ -171,17 +178,22 @@ object PhotoLocationReader {
             return s.substringBefore('\u0000').trim()
         }
 
-        /** 도·분·초 RATIONAL 3개 → 도. 분모가 0 이면 null. */
+        /**
+         * 도·분·초 RATIONAL 정확히 3개 → 도. 분모가 0 이거나 분·초가 0..60 범위(60 미만)를 벗어나면 null
+         * (예: 37° 75′ 0″ 을 38.25° 로 바꿔 그럴듯한 좌표로 저장하지 않는다).
+         */
         private fun dms(e: Entry?): Double? {
-            if (e == null || e.type != TYPE_RATIONAL || e.count < 3) return null
-            var deg = 0.0
-            for ((i, div) in listOf(1.0, 60.0, 3600.0).withIndex()) {
+            if (e == null || e.type != TYPE_RATIONAL || e.count != 3L) return null
+            val parts = DoubleArray(3)
+            for (i in 0 until 3) {
                 val num = u32(e.valuePos + i * 8)
                 val den = u32(e.valuePos + i * 8 + 4)
                 if (den == 0L) return null
-                deg += num.toDouble() / den.toDouble() / div
+                parts[i] = num.toDouble() / den.toDouble()
             }
-            return deg
+            val (deg, min, sec) = parts
+            if (min >= 60.0 || sec >= 60.0) return null
+            return deg + min / 60.0 + sec / 3600.0
         }
 
         fun location(): PhotoLocation? {
@@ -196,17 +208,35 @@ object PhotoLocationReader {
             val latitude = BigDecimal.valueOf(lat).setScale(6, RoundingMode.HALF_UP)
             val longitude = BigDecimal.valueOf(lon).setScale(6, RoundingMode.HALF_UP)
             if (latitude.signum() == 0 && longitude.signum() == 0) return null
-            return PhotoLocation(latitude, longitude, takenAt(ifd0))
+            val exif = pointer(ifd0, TAG_EXIF_IFD)?.let { ifd(it) } ?: emptyMap()
+            val takenAt = takenAt(exif)
+            return PhotoLocation(latitude, longitude, takenAt, takenAt?.let { offset(exif) })
         }
 
-        private fun takenAt(ifd0: Map<Int, Entry>): LocalDateTime? {
-            return try {
-                val exif = ifd(pointer(ifd0, TAG_EXIF_IFD) ?: return null)
-                ascii(exif[TAG_DATETIME_ORIGINAL])?.let { LocalDateTime.parse(it, EXIF_DATETIME) }
-                    ?.takeIf { it.year >= 1900 }
-            } catch (e: Exception) {
-                null
+        /**
+         * DateTimeOriginal. "YYYY:MM:DD HH:MM:SS"(연도 정확히 4자리, 1900–9999 — MySQL DATETIME 범위)만 받는다.
+         * 형식·날짜가 틀리면 null(위치는 그대로 보관, 업로드를 막지 않는다).
+         */
+        private fun takenAt(exif: Map<Int, Entry>): LocalDateTime? = try {
+            ascii(exif[TAG_DATETIME_ORIGINAL])
+                ?.takeIf { EXIF_DATETIME_SHAPE.matches(it) }
+                ?.let { LocalDateTime.parse(it, EXIF_DATETIME) }
+                ?.takeIf { it.year in 1900..9999 }
+        } catch (e: Exception) {
+            null
+        }
+
+        /** OffsetTimeOriginal("+09:00" 꼴, UTC 기준 -12:00..+14:00). 없거나 형식이 틀리면 null(시간대 모름). */
+        private fun offset(exif: Map<Int, Entry>): String? = try {
+            ascii(exif[TAG_OFFSET_TIME_ORIGINAL])?.let { s ->
+                EXIF_OFFSET_SHAPE.matchEntire(s)?.let { m ->
+                    val minutes = m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt()
+                    val signed = if (m.groupValues[1] == "-") -minutes else minutes
+                    s.takeIf { m.groupValues[3].toInt() < 60 && signed in -12 * 60..14 * 60 }
+                }
             }
+        } catch (e: Exception) {
+            null
         }
     }
 

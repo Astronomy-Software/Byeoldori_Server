@@ -4,6 +4,8 @@ import com.project.byeoldori.common.exception.InvalidInputException
 import com.project.byeoldori.community.common.util.ImageHeaderReader
 import com.project.byeoldori.community.common.util.ImageMagicDetector
 import com.project.byeoldori.community.common.util.ImageMetadataStripper
+import com.project.byeoldori.community.common.util.PhotoLocationReader
+import com.project.byeoldori.community.common.util.PhotoLocationReader.PhotoLocation
 import org.springframework.web.multipart.MultipartFile
 
 /**
@@ -46,11 +48,17 @@ object AttachmentPolicy {
      * 저장할 바이트. 내용이 이미지(JPEG·PNG·WebP·GIF)면 확장자와 상관없이 이미지 업로드와 같이 촬영 정보(GPS 등)를 지운다.
      * 첨부도 공개 URL 로 열리므로 사진을 첨부로 올려도 위치가 남지 않게 한다. 지울 수 없는 이미지는 400 으로 거부한다.
      */
-    fun bytesToStore(file: MultipartFile): ByteArray {
+    fun bytesToStore(file: MultipartFile): ByteArray = prepare(file).bytes
+
+    /** 저장할 바이트와, 사진이면 지우기 전 원본에서 읽은 촬영 위치(같은 원본 바이트 한 벌로 둘 다 한다). */
+    class Prepared(val bytes: ByteArray, val location: PhotoLocation?)
+
+    fun prepare(file: MultipartFile): Prepared {
         val bytes = file.bytes
-        val format = ImageMagicDetector.detect(file) ?: return bytes
+        val format = ImageMagicDetector.detect(file) ?: return Prepared(bytes, null)
+        val location = PhotoLocationReader.read(bytes, format)
         // 헤더 크기는 회전 JPEG 재인코딩 여부 판단에만 쓴다(못 읽으면 0 → 재인코딩하지 않고 Orientation 태그 방식)
         val (w, h) = ImageHeaderReader.readSize(file) ?: (0 to 0)
-        return ImageMetadataStripper.stripForUpload(bytes, format, w, h)
+        return Prepared(ImageMetadataStripper.stripForUpload(bytes, format, w, h), location)
     }
 }

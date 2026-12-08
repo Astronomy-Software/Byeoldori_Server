@@ -86,6 +86,7 @@ object ExifTestImages {
         dateTimeOriginal: String? = "2026:11:30 21:15:42",
         little: Boolean = false,
         status: String? = null,
+        offsetTimeOriginal: String? = null,
     ): ByteArray {
         val e = Enc(little)
         val gps = listOfNotNull(
@@ -95,7 +96,8 @@ object ExifTestImages {
             e.dms(0x0004, lon.first, lon.second, lon.third),
             status?.let { e.ascii(0x0009, it) },
         )
-        val exif = dateTimeOriginal?.let { listOf(e.ascii(0x9003, it)) }
+        val exif = listOfNotNull(dateTimeOriginal?.let { e.ascii(0x9003, it) }, offsetTimeOriginal?.let { e.ascii(0x9011, it) })
+            .takeIf { it.isNotEmpty() }
         return tiff(little, gps = gps, exif = exif)
     }
 

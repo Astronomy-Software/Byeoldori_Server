@@ -60,10 +60,14 @@ class UploadedFileService(
      */
     @Transactional
     fun record(url: String, uploaderId: Long, sizeBytes: Long, location: PhotoLocation? = null) {
+        // 위치를 넣을 때는 사용자 행을 잠그고 탈퇴 여부를 다시 본다(잠금 순서: 사용자 행 → uploaded_file, 탈퇴와 같다).
+        // 탈퇴 전에 시작된 업로드가 탈퇴의 위치 비우기가 커밋된 뒤에 위치를 다시 써 넣지 않게 한다. 탈퇴했으면 업로더 기록만 남긴다.
+        val kept = location?.takeIf { userRepo.lockActiveUserId(uploaderId) != null }
         repo.save(
             UploadedFile(
                 url = url, uploaderId = uploaderId, sizeBytes = sizeBytes,
-                latitude = location?.latitude, longitude = location?.longitude, takenAt = location?.takenAt,
+                latitude = kept?.latitude, longitude = kept?.longitude,
+                takenAt = kept?.takenAt, takenAtOffset = kept?.takenAt?.let { kept.takenAtOffset },
             )
         )
     }

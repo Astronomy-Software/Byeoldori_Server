@@ -73,6 +73,42 @@ class PhotoLocationReaderTest {
     }
 
     @Test
+    fun `연도가 4자리 1900–9999 가 아니면 촬영 시각만 버리고 위치는 남긴다`() {
+        for (bad in listOf("+10000:01:01 00:00:00", "10000:01:01 00:00:00", "1899:12:31 23:59:59", "0999:01:01 00:00:00", "2026:11:30 21:15:42Z")) {
+            val loc = PhotoLocationReader.read(jpeg(gpsTiff(dateTimeOriginal = bad)), "jpeg")
+            assertThat(loc?.latitude).describedAs(bad).isEqualTo(lat)
+            assertThat(loc?.takenAt).describedAs(bad).isNull()
+        }
+        assertThat(PhotoLocationReader.read(jpeg(gpsTiff(dateTimeOriginal = "9999:12:31 23:59:59")), "jpeg")!!.takenAt!!.year).isEqualTo(9999)
+    }
+
+    @Test
+    fun `OffsetTimeOriginal 이 있으면 시차를 따로 돌려주고, 틀렸거나 촬영 시각이 없으면 null`() {
+        val kst = PhotoLocationReader.read(jpeg(gpsTiff(offsetTimeOriginal = "+09:00")), "jpeg")!!
+        assertThat(kst.takenAt).isEqualTo(taken) // 현지 시각은 바꾸지 않는다
+        assertThat(kst.takenAtOffset).isEqualTo("+09:00")
+        assertThat(PhotoLocationReader.read(jpeg(gpsTiff(little = true, offsetTimeOriginal = "-03:30")), "jpeg")!!.takenAtOffset).isEqualTo("-03:30")
+        assertThat(PhotoLocationReader.read(jpeg(gpsTiff()), "jpeg")!!.takenAtOffset).isNull()
+        for (bad in listOf("+25:00", "+09:60", "-13:00", "0900", "+9:00", "Z")) {
+            assertThat(PhotoLocationReader.read(jpeg(gpsTiff(offsetTimeOriginal = bad)), "jpeg")!!.takenAtOffset).describedAs(bad).isNull()
+        }
+        assertThat(PhotoLocationReader.read(jpeg(gpsTiff(dateTimeOriginal = null, offsetTimeOriginal = "+09:00")), "jpeg")!!.takenAtOffset).isNull()
+    }
+
+    @Test
+    fun `도·분·초가 정확히 3개가 아니거나 분·초가 60 이상이면 저장하지 않는다`() {
+        val e = ExifTestImages.Enc(false)
+        fun withLat(lat: ExifTestImages.Entry) = jpeg(
+            ExifTestImages.tiff(false, gps = listOf(e.ascii(1, "N"), lat, e.ascii(3, "E"), e.dms(4, 127, 0, 0.0)))
+        )
+        assertThat(PhotoLocationReader.read(withLat(e.dms(2, 37, 75, 0.0)), "jpeg")).describedAs("분 75").isNull()
+        assertThat(PhotoLocationReader.read(withLat(e.dms(2, 37, 30, 60.0)), "jpeg")).describedAs("초 60").isNull()
+        assertThat(PhotoLocationReader.read(withLat(e.rationals(2, 37L to 1L, 30L to 1L, 0L to 1L, 5L to 1L)), "jpeg")).describedAs("4개").isNull()
+        assertThat(PhotoLocationReader.read(withLat(e.rationals(2, 37L to 1L, 30L to 1L)), "jpeg")).describedAs("2개").isNull()
+        assertThat(PhotoLocationReader.read(withLat(e.dms(2, 37, 59, 59.99)), "jpeg")!!.latitude).isEqualByComparingTo("37.999997")
+    }
+
+    @Test
     fun `분모가 0 인 유리수는 저장하지 않는다`() {
         val e = ExifTestImages.Enc(false)
         val tiff = ExifTestImages.tiff(
