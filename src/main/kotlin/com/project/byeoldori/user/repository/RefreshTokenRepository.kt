@@ -28,7 +28,12 @@ interface RefreshTokenRepository : JpaRepository<RefreshToken, Long> {
     @Query("delete from RefreshToken t where t.id in :ids")
     fun deleteByIdIn(ids: Collection<Long>): Int
 
-    // 로그아웃: 현재 기기의 세션만 지운다
+    // 로그아웃: 그 세션(fid)을 지운다. 회전으로 해시가 바뀌어도 fid 는 같다
+    @Modifying
+    @Query("delete from RefreshToken t where t.user.id = :userId and t.familyId = :familyId")
+    fun deleteByUserIdAndFamilyId(userId: Long, familyId: String): Int
+
+    // 로그아웃: 현재 기기의 세션만 지운다(fid 가 없는 예전 refresh 토큰)
     @Modifying
     @Query("delete from RefreshToken t where t.user.id = :userId and t.tokenHash = :tokenHash")
     fun deleteByUserIdAndTokenHash(userId: Long, tokenHash: String): Int

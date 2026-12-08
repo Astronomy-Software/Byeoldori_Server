@@ -94,7 +94,7 @@ class UserServiceTokenTest {
         // IDENTITY 처럼 저장할 때 id 를 매긴다
         `when`(refreshTokenRepo.save(any(RefreshToken::class.java))).thenAnswer { inv ->
             val t = inv.getArgument<RefreshToken>(0)
-            RefreshToken(id = nextId++, user = t.user, tokenHash = t.tokenHash, expiresAt = t.expiresAt).also { rows.add(it) }
+            RefreshToken(id = nextId++, user = t.user, tokenHash = t.tokenHash, expiresAt = t.expiresAt, familyId = t.familyId).also { rows.add(it) }
         }
         `when`(refreshTokenRepo.findIdsByUserIdNewestFirst(anyLong())).thenAnswer { inv ->
             rows.filter { it.user.id == inv.getArgument<Long>(0) }.map { it.id }.reversed()
@@ -103,6 +103,11 @@ class UserServiceTokenTest {
             val ids = inv.getArgument<Collection<Long>>(0).toSet()
             val before = rows.size
             rows.removeIf { it.id in ids }
+            before - rows.size
+        }
+        `when`(refreshTokenRepo.deleteByUserIdAndFamilyId(anyLong(), anyString())).thenAnswer { inv ->
+            val before = rows.size
+            rows.removeIf { it.user.id == inv.getArgument<Long>(0) && it.familyId == inv.getArgument<String>(1) }
             before - rows.size
         }
         `when`(refreshTokenRepo.deleteByUserIdAndTokenHash(anyLong(), anyString())).thenAnswer { inv ->
@@ -256,15 +261,49 @@ class UserServiceTokenTest {
     }
 
     @Test
-    fun `로그아웃과 재발급이 겹쳐 제시한 refresh 가 방금 회전됐으면 이어진 세션 행을 지운다`() {
+    fun `로그아웃은 refresh 의 세션 식별자(fid)로 지워, 제시한 토큰이 여러 번 회전된 뒤여도 그 세션이 끝난다`() {
         val pc = login()
         val phone = login()
-        val renewed = service.reissue(pc.refreshToken) // 같은 기기의 다른 요청이 먼저 회전
+        val first = service.reissue(pc.refreshToken)
+        clock.now = clock.now.plusSeconds(60) // 회전 유예(메모리 기록)가 지난 뒤
+        val second = service.reissue(first.refreshToken)
+        // 회전해도 fid 는 그대로
+        assertThat(jwt.extractFamilyIdOrNull(second.refreshToken)).isEqualTo(jwt.extractFamilyIdOrNull(pc.refreshToken)).isNotNull()
 
-        service.logout(pc.refreshToken) // 로그아웃은 회전 전 토큰을 들고 옴
+        service.logout(pc.refreshToken) // 로그아웃은 두 번 회전되기 전의 토큰을 들고 옴
 
         assertThat(rows.map { it.tokenHash }).containsExactly(TokenHasher.sha256Hex(phone.refreshToken))
-        assertThatThrownBy { service.reissue(renewed.refreshToken) }.isInstanceOf(UnauthorizedException::class.java)
+        assertThatThrownBy { service.reissue(second.refreshToken) }.isInstanceOf(UnauthorizedException::class.java)
+    }
+
+    @Test
+    fun `잠금 순서는 어디서나 사용자 행 다음 세션 행이다(재발급·로그아웃·로그인·비밀번호 변경)`() {
+        val auth = login()
+        val loginOrder = org.mockito.Mockito.inOrder(userRepository, refreshTokenRepo)
+        loginOrder.verify(userRepository).updateLastLoginAt(anyLong(), any(LocalDateTime::class.java) ?: LocalDateTime.MIN, anyString())
+        loginOrder.verify(userRepository).lockTokenVersion(42)
+        loginOrder.verify(refreshTokenRepo).deleteInactiveByUserId(anyLong(), any(LocalDateTime::class.java) ?: LocalDateTime.MIN)
+
+        org.mockito.Mockito.clearInvocations(userRepository, refreshTokenRepo)
+        service.reissue(auth.refreshToken)
+        val reissueOrder = org.mockito.Mockito.inOrder(userRepository, refreshTokenRepo)
+        reissueOrder.verify(userRepository).lockTokenVersion(42)
+        reissueOrder.verify(refreshTokenRepo).findByTokenHashForUpdate(anyString())
+
+        org.mockito.Mockito.clearInvocations(userRepository, refreshTokenRepo)
+        service.logout(null)
+        val logoutOrder = org.mockito.Mockito.inOrder(userRepository, refreshTokenRepo)
+        logoutOrder.verify(userRepository).bumpTokenVersion(42)
+        logoutOrder.verify(refreshTokenRepo).deleteByUserId(42)
+
+        org.mockito.Mockito.clearInvocations(userRepository, refreshTokenRepo)
+        `when`(passwordEncoder.matches("Current1!", "hash")).thenReturn(true)
+        `when`(passwordEncoder.encode("Abcd1234-")).thenReturn("newhash")
+        service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd1234-", "Abcd1234-"))
+        val pwOrder = org.mockito.Mockito.inOrder(userRepository, refreshTokenRepo)
+        pwOrder.verify(userRepository).bumpTokenVersion(42)
+        pwOrder.verify(refreshTokenRepo).deleteByUserId(42)
+        me.passwordHash = "hash"
     }
 
     @Test

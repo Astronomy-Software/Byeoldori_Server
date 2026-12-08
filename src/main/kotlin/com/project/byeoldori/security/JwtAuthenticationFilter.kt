@@ -40,9 +40,10 @@ class JwtAuthenticationFilter(
         val authHeader = request.getHeader("Authorization")
 
         // 헤더에서 토큰을 추출 "Bearer eyJ..." 형식에서 토큰만 잘라냄
-        // 토큰 재발급(POST /auth/token)은 refresh 자격(쿠키·본문)으로만 판단한다. 다른 기기의 로그아웃 등으로 끊긴 access 토큰이
-        // 함께 와도 여기서 401 로 막지 않고 보지 않는다(인증 정보를 설정하지 않을 뿐이라 권한이 늘지는 않는다).
-        val token = if (isTokenRefreshRequest(request)) null else extractToken(authHeader)
+        // 로그인·소셜 로그인·토큰 재발급·가입·비밀번호 재설정처럼 인증 없이 쓰는 주소에서는 access 토큰을 보지 않는다.
+        // 다른 기기의 로그아웃 등으로 끊긴 access 토큰이 함께 와도 여기서 401 로 막지 않는다
+        // (인증 정보를 설정하지 않을 뿐이라 권한이 늘지는 않는다). 정확히 이 주소들만 해당한다.
+        val token = if (isUnauthenticatedAuthRequest(request)) null else extractToken(authHeader)
 
         // 토큰이 존재할 경우에만 검증 시도
         // 토큰이 거부된 사유. 다음 필터 호출은 try 밖에서 한 번만 한다(다운스트림 예외가 JWT catch 에 걸리지 않도록).
@@ -121,13 +122,14 @@ class JwtAuthenticationFilter(
         val uid = jwtUtil.extractUserId(token)
         if (uid != null) return uid == user.id
         val issuedAt = jwtUtil.extractIssuedAt(token) ?: return false
-        // createdAt 은 JVM 기본 시간대의 LocalDateTime.now() 로 기록된다. iat 는 초 단위로 잘리므로 1초 여유를 둔다
-        val created = user.createdAt.atZone(java.time.ZoneId.systemDefault()).toInstant()
-        return !issuedAt.plusSeconds(1).isBefore(created)
+        // createdAt 은 JVM 기본 시간대의 LocalDateTime.now() 로 기록된다. iat 와 같은 초 단위로 맞춰
+        // 계정이 토큰 발급 시각(초) 이전에 만들어졌을 때만 받는다(여유를 두지 않는다)
+        val created = user.createdAt.atZone(java.time.ZoneId.systemDefault()).toInstant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        return !created.isAfter(issuedAt)
     }
 
-    private fun isTokenRefreshRequest(request: HttpServletRequest): Boolean =
-        request.method == "POST" && request.requestURI.removePrefix(request.contextPath ?: "").trimEnd('/') == TOKEN_REFRESH_PATH
+    private fun isUnauthenticatedAuthRequest(request: HttpServletRequest): Boolean =
+        request.method == "POST" && request.requestURI.removePrefix(request.contextPath ?: "") in UNAUTHENTICATED_AUTH_PATHS
 
     // 토큰 추출
     private fun extractToken(header: String?): String? {
@@ -144,6 +146,12 @@ class JwtAuthenticationFilter(
     }
 
     private companion object {
-        const val TOKEN_REFRESH_PATH = "/auth/token"
+        // AuthController 의 POST 주소(모두 로그인 전에 쓰는 주소)
+        val UNAUTHENTICATED_AUTH_PATHS = setOf(
+            "/auth/login", "/auth/token",
+            "/auth/google", "/auth/kakao", "/auth/naver",
+            "/auth/signup", "/auth/verify-email/resend", "/auth/find-email",
+            "/auth/password/reset-request", "/auth/password/reset-confirm",
+        )
     }
 }

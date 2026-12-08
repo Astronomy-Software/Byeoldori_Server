@@ -38,6 +38,7 @@ import org.springframework.web.reactive.function.client.WebClient
 import reactor.core.publisher.Mono
 import java.net.URI
 import java.time.LocalDateTime
+import java.util.UUID
 
 @Service
 class UserService(
@@ -206,19 +207,24 @@ class UserService(
             .orElseThrow { UnauthorizedException("탈퇴했거나 없는 계정입니다.") }
         if (user.deletedAt != null) throw UnauthorizedException("탈퇴한 계정입니다.")
 
+        // 잠금 순서는 어디서나 사용자 행 → 세션 행이다(로그인·로그아웃·비밀번호 변경·탈퇴와 같은 순서라 서로 기다리다 교착되지 않는다).
+        // 사용자 행을 잠금 읽기로 먼저 잡아 토큰 버전을 가져온다(그사이 커밋된 다른 기기 로그아웃을 반영).
+        val tokenVersion = userRepository.lockTokenVersion(user.id)
+
         // 기기(세션)마다 행이 따로 있으므로 제시된 토큰의 해시로 그 행만 찾는다.
         // 이미 회전된 옛 토큰·로그아웃된 토큰은 행이 없어 거부된다.
         val oldHash = TokenHasher.sha256Hex(refreshToken)
         val stored = refreshTokenRepo.findByTokenHashForUpdate(oldHash)
             .orElse(null)
             ?.takeIf { it.user.id == user.id }
-            ?: return reissueWithinGrace(oldHash, user, email)
+            ?: return reissueWithinGrace(oldHash, user, email, tokenVersion)
 
         if (!stored.isActive()) throw UnauthorizedException("리프레시 토큰이 만료되었거나 폐기되었습니다.")
 
-        // 세션 행을 잠근 뒤 토큰 버전을 잠금 읽기로 가져온다(그사이 커밋된 다른 기기 로그아웃을 반영)
-        val newAccess = jwt.generateAccessToken(email, userRepository.lockTokenVersion(user.id), user.id)
-        val newRefresh = jwt.generateRefreshToken(email)
+        val newAccess = jwt.generateAccessToken(email, tokenVersion, user.id)
+        // 회전해도 세션 식별자(fid)는 그대로 이어 준다(로그아웃이 회전 전 토큰을 들고 와도 이 세션을 찾게)
+        val familyId = stored.familyId ?: UUID.randomUUID().toString().also { stored.familyId = it }
+        val newRefresh = jwt.generateRefreshToken(email, familyId)
 
         stored.tokenHash = TokenHasher.sha256Hex(newRefresh)
         stored.expiresAt = jwt.extractExpiration(newRefresh)
@@ -235,14 +241,14 @@ class UserService(
 
     // 방금 회전된 옛 토큰(유예 30초 안): 다른 탭이 이미 받은 후속 토큰의 세션이 살아 있으면 같은 후속 토큰을 돌려준다(멱등).
     // 그 세션이 지워졌거나(로그아웃·비밀번호 변경) 유예가 지났으면 예전처럼 401.
-    private fun reissueWithinGrace(oldHash: String, user: User, email: String): AuthResponseDto {
+    private fun reissueWithinGrace(oldHash: String, user: User, email: String, tokenVersion: Int): AuthResponseDto {
         val successor = rotationGrace.successorOf(oldHash, user.id)
             ?: throw UnauthorizedException("리프레시 토큰이 일치하지 않습니다.")
         val successorRow = refreshTokenRepo.findByTokenHashForUpdate(TokenHasher.sha256Hex(successor))
             .orElse(null)
             ?.takeIf { it.user.id == user.id && it.isActive() }
             ?: throw UnauthorizedException("리프레시 토큰이 일치하지 않습니다.")
-        val newAccess = jwt.generateAccessToken(email, userRepository.lockTokenVersion(user.id), user.id)
+        val newAccess = jwt.generateAccessToken(email, tokenVersion, user.id)
         return AuthResponseDto.of(
             newAccess, successor,
             jwt.extractExpiration(newAccess).atZone(zone).toInstant(),
@@ -254,24 +260,20 @@ class UserService(
     // 어느 쪽이든 토큰 버전을 올려 지금까지 발급된 access 토큰을 끊는다. 다른 기기는 다음 요청에서 401 을 받고
     // 자기 refresh 로 새 access 토큰을 받는다(세션이 남아 있으므로 로그아웃되지 않는다).
     //
-    // 세션 행은 회전해도 같은 행(id)이 이어지고 해시만 바뀐다. 로그아웃과 같은 세션의 재발급이 겹쳐 제시한 토큰이 방금 회전됐으면
-    // 해시로는 0 건이 되므로, 회전 기록(RefreshRotationGrace, 30초·이 인스턴스 메모리)에서 후속 토큰을 찾아 그 행을 지운다.
-    // 한계: 회전 기록이 없으면(30초가 지났거나 재시작·블루그린 전환 직후) 이어진 세션을 찾지 못한다. 그때도 access 토큰은
-    // 토큰 버전으로 끊기지만, 회전된 새 refresh 를 가진 쪽은 계속 재발급할 수 있다(세션 행에 고정 식별자를 노출하지 않으므로).
+    // 한 기기 로그아웃은 refresh 토큰의 fid(세션 고정 식별자)로 그 세션을 지운다. 회전해도 fid 는 같으므로, 로그아웃과 재발급이
+    // 겹쳐 제시한 토큰이 이미 (몇 번이고) 회전됐어도 이어진 세션이 지워진다. fid 가 없는 예전 refresh 토큰은 해시로 지운다.
+    // 잠금 순서: 사용자 행(토큰 버전 올리기) → 세션 행.
     @Transactional
     fun logout(refreshToken: String? = null) {
         val user = currentUserResolver.getUser()
+        userRepository.bumpTokenVersion(user.id)
         if (refreshToken.isNullOrBlank()) {
             refreshTokenRepo.deleteByUserId(user.id)
         } else {
-            val hash = TokenHasher.sha256Hex(refreshToken)
-            if (refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, hash) == 0) {
-                rotationGrace.successorOf(hash, user.id)?.let { successor ->
-                    refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, TokenHasher.sha256Hex(successor))
-                }
-            }
+            val familyId = jwt.extractFamilyIdOrNull(refreshToken)
+            val deleted = familyId?.let { refreshTokenRepo.deleteByUserIdAndFamilyId(user.id, it) } ?: 0
+            if (deleted == 0) refreshTokenRepo.deleteByUserIdAndTokenHash(user.id, TokenHasher.sha256Hex(refreshToken))
         }
-        userRepository.bumpTokenVersion(user.id)
         cachedUserLookupService.evictByEmail(user.email)
     }
 
@@ -315,9 +317,9 @@ class UserService(
 
         token.user.passwordHash = passwordEncoder.encode(req.newPassword)
 
-        refreshTokenRepo.deleteByUserId(token.user.id)
-        // 재설정 전에 발급된 access 토큰(다른 사람이 쓰던 것 포함)도 바로 끊는다
+        // 재설정 전에 발급된 access 토큰(다른 사람이 쓰던 것 포함)도 바로 끊는다. 잠금 순서: 사용자 행 → 세션 행
         userRepository.bumpTokenVersion(token.user.id)
+        refreshTokenRepo.deleteByUserId(token.user.id)
         cachedUserLookupService.evictByEmail(token.user.email)
     }
 
@@ -339,8 +341,9 @@ class UserService(
         }
 
         user.passwordHash = passwordEncoder.encode(req.newPassword)
-        refreshTokenRepo.deleteByUserId(user.id)
+        // 잠금 순서: 사용자 행(비밀번호 저장·토큰 버전) → 세션 행
         userRepository.bumpTokenVersion(user.id)
+        refreshTokenRepo.deleteByUserId(user.id)
         cachedUserLookupService.evictByEmail(user.email)
     }
 
@@ -388,6 +391,8 @@ class UserService(
         val originalEmail = user.email
         val profileImageUrl = user.profileImageUrl
 
+        // 잠금 순서: 사용자 행(토큰 버전 올리기) → 세션 행
+        userRepository.bumpTokenVersion(user.id)
         refreshTokenRepo.deleteByUserId(user.id)
         emailTokenRepo.deleteAllByUserId(user.id)
         passwordResetTokenRepo.deleteAllByUserId(user.id)
@@ -408,7 +413,6 @@ class UserService(
         user.emailVerified = false
         user.deletedAt = LocalDateTime.now()
         userRepository.save(user)
-        userRepository.bumpTokenVersion(user.id)
 
         cachedUserLookupService.evictByEmail(originalEmail)
         // 남은 글의 작성자 닉네임이 사라진다 — 비로그인 목록 캐시에 옛 닉네임이 남지 않게 한다
@@ -686,7 +690,9 @@ class UserService(
     }
 
     private fun issueTokensAndGetResponse(user: User): AuthResponseDto {
-        val refresh = jwt.generateRefreshToken(user.email)
+        // 로그인마다 새 세션 식별자(fid). 이 세션의 refresh 는 회전해도 이 값을 이어 받는다
+        val familyId = UUID.randomUUID().toString()
+        val refresh = jwt.generateRefreshToken(user.email, familyId)
         val hash = TokenHasher.sha256Hex(refresh)
         val exp = jwt.extractExpiration(refresh)
 
@@ -707,7 +713,7 @@ class UserService(
         if (sessionIds.size >= MAX_SESSIONS_PER_USER) {
             refreshTokenRepo.deleteByIdIn(sessionIds.drop(MAX_SESSIONS_PER_USER - 1))
         }
-        refreshTokenRepo.save(RefreshToken(user = user, tokenHash = hash, expiresAt = exp))
+        refreshTokenRepo.save(RefreshToken(user = user, tokenHash = hash, expiresAt = exp, familyId = familyId))
 
         return AuthResponseDto.of(
             access, refresh,

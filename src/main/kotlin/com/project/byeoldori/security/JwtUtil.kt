@@ -48,8 +48,9 @@ class JwtUtil(
     fun generateAccessToken(email: String, tokenVersion: Int = 0, userId: Long? = null): String =
         buildToken(email, accessExpMs, "access", tokenVersion, userId)
 
-    fun generateRefreshToken(email: String): String =
-        buildToken(email, refreshExpMs, "refresh")
+    /** familyId 는 세션 고정 식별자(refresh_tokens.family_id). fid 클레임으로 넣어 회전 뒤에도 로그아웃이 세션을 찾게 한다. */
+    fun generateRefreshToken(email: String, familyId: String? = null): String =
+        buildToken(email, refreshExpMs, "refresh", familyId = familyId)
 
     fun extractEmail(token: String): String =
         parser().parseClaimsJws(token).body.subject
@@ -69,6 +70,15 @@ class JwtUtil(
     fun extractUserId(token: String): Long? =
         (parser().parseClaimsJws(token).body[USER_ID_CLAIM] as? Number)?.toLong()
 
+    /** refresh 토큰의 fid 클레임. 서명·만료가 맞지 않거나 클레임이 없으면 null(예전 refresh 토큰). */
+    fun extractFamilyIdOrNull(token: String): String? = try {
+        parser().parseClaimsJws(token).body[FAMILY_ID_CLAIM] as? String
+    } catch (_: JwtException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
     fun extractIssuedAt(token: String): java.time.Instant? =
         parser().parseClaimsJws(token).body.issuedAt?.toInstant()
 
@@ -78,7 +88,10 @@ class JwtUtil(
         return typ == expected
     }
 
-    private fun buildToken(email: String, ttlMs: Long, typ: String, tokenVersion: Int? = null, userId: Long? = null): String {
+    private fun buildToken(
+        email: String, ttlMs: Long, typ: String,
+        tokenVersion: Int? = null, userId: Long? = null, familyId: String? = null,
+    ): String {
         val now = LocalDateTime.now(zoneId)
         val exp = now.plus(Duration.ofMillis(ttlMs))
         val nowDate = Date.from(now.atZone(zoneId).toInstant())
@@ -95,11 +108,13 @@ class JwtUtil(
         // refresh 는 DB 의 세션 행으로 폐기하므로 버전을 넣지 않는다
         tokenVersion?.let { builder.claim(TOKEN_VERSION_CLAIM, it) }
         userId?.let { builder.claim(USER_ID_CLAIM, it) }
+        familyId?.let { builder.claim(FAMILY_ID_CLAIM, it) }
         return builder.signWith(key, SignatureAlgorithm.HS256).compact()
     }
 
     companion object {
         const val TOKEN_VERSION_CLAIM = "tv"
         const val USER_ID_CLAIM = "uid"
+        const val FAMILY_ID_CLAIM = "fid"
     }
 }

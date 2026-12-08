@@ -136,17 +136,41 @@ class AccessTokenVersionTest {
     }
 
     @Test
-    fun `토큰 재발급 주소(POST auth-token)는 끊긴 access 토큰이 함께 와도 필터에서 막지 않고 인증 없이 넘긴다`() {
-        `when`(lookup.findByEmail("u@test.com")).thenReturn(user(1))
-        listOf(jwt.generateAccessToken("u@test.com", 0, userId = 1), "not-a-jwt").forEach { stale ->
-            SecurityContextHolder.clearContext()
-            val (res, chain) = run("POST", "/auth/token", stale)
-            assertThat(res.status).isEqualTo(200)
-            assertThat(chain.request).isNotNull()
-            assertThat(SecurityContextHolder.getContext().authentication).isNull()
-        }
-        // 다른 주소는 그대로 401
+    fun `예전 토큰의 계정 생성 시각 비교는 초 단위로 엄격하다(같은 초까지만 받고 1초 뒤 계정은 거부)`() {
+        val legacy = legacyAccessToken()
+        val iat = jwt.extractIssuedAt(legacy)!! // 초 단위로 잘린 발급 시각
+        fun createdAt(i: java.time.Instant) = java.time.LocalDateTime.ofInstant(i, java.time.ZoneId.systemDefault())
+
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(user(0).apply { createdAt = createdAt(iat.plusMillis(999)) })
+        assertThat(run("GET", "/users/me", legacy).first.status).isEqualTo(200)
+
         SecurityContextHolder.clearContext()
-        assertThat(run("POST", "/auth/token/other", jwt.generateAccessToken("u@test.com", 0, userId = 1)).first.status).isEqualTo(401)
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(user(0).apply { createdAt = createdAt(iat.plusSeconds(1)) })
+        assertThat(run("GET", "/users/me", legacy).first.status).isEqualTo(401)
+    }
+
+    @Test
+    fun `로그인·소셜 로그인·재발급·가입·재설정 주소는 끊긴 access 토큰이 함께 와도 필터에서 막지 않고 인증 없이 넘긴다`() {
+        `when`(lookup.findByEmail("u@test.com")).thenReturn(user(1))
+        val paths = listOf(
+            "/auth/login", "/auth/token", "/auth/google", "/auth/kakao", "/auth/naver",
+            "/auth/signup", "/auth/verify-email/resend", "/auth/find-email",
+            "/auth/password/reset-request", "/auth/password/reset-confirm",
+        )
+        paths.forEach { path ->
+            listOf(jwt.generateAccessToken("u@test.com", 0, userId = 1), "not-a-jwt").forEach { stale ->
+                SecurityContextHolder.clearContext()
+                val (res, chain) = run("POST", path, stale)
+                assertThat(res.status).describedAs(path).isEqualTo(200)
+                assertThat(chain.request).describedAs(path).isNotNull()
+                assertThat(SecurityContextHolder.getContext().authentication).describedAs(path).isNull()
+            }
+        }
+        // 정확히 그 주소만: 비슷한 주소·다른 메서드·로그인이 필요한 주소는 그대로 401
+        val stale = jwt.generateAccessToken("u@test.com", 0, userId = 1)
+        listOf("POST" to "/auth/token/other", "POST" to "/auth/login/", "PUT" to "/auth/login", "POST" to "/users/logout").forEach { (m, p) ->
+            SecurityContextHolder.clearContext()
+            assertThat(run(m, p, stale).first.status).describedAs("$m $p").isEqualTo(401)
+        }
     }
 }
