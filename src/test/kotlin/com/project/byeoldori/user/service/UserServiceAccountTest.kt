@@ -444,6 +444,20 @@ class UserServiceAccountTest {
     }
 
     @Test
+    fun `소셜 연동 계정도 틀린 비밀번호에는 일반 실패 메시지이고 안내는 비밀번호가 맞을 때만 나온다`() {
+        val social = user(email = "social@gmail.com").apply { provider = "google" }
+        `when`(userRepository.findByEmail("social@gmail.com")).thenReturn(Optional.of(social))
+        `when`(passwordEncoder.matches("wrong", "hash")).thenReturn(false)
+        `when`(passwordEncoder.matches("right", "hash")).thenReturn(true)
+
+        val wrong = runCatching { service.login(LoginRequestDto("social@gmail.com", "wrong")) }.exceptionOrNull()
+        assertThat(wrong).isInstanceOf(InvalidInputException::class.java)
+        assertThat(wrong!!.message).doesNotContain("google").isEqualTo("이메일 또는 비밀번호가 올바르지 않습니다.")
+        assertThatThrownBy { service.login(LoginRequestDto("social@gmail.com", "right")) }
+            .isInstanceOf(ConflictException::class.java).hasMessageContaining("google")
+    }
+
+    @Test
     fun `이메일 미인증 안내는 비밀번호가 맞을 때만 나온다`() {
         val unverified = user(email = "new@gmail.com").apply { emailVerified = false }
         `when`(userRepository.findByEmail("new@gmail.com")).thenReturn(Optional.of(unverified))
