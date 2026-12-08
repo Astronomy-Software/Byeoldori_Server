@@ -74,4 +74,20 @@ interface UserRepository : JpaRepository<User, Long> {
         @Param("phone") phone: String,
         @Param("nickname") nickname: String?,
     ): Int
+
+    /**
+     * 토큰 버전을 1 올려 이 사용자에게 이미 발급된 access 토큰을 모두 무효로 만든다(JwtAuthenticationFilter 가 tv 클레임과 비교).
+     * 원자적 UPDATE 라 동시에 올려도 값이 되돌아가지 않는다. 같은 트랜잭션에서 바꾼 엔티티 값은 먼저 flush 한다.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE users SET token_version = token_version + 1 WHERE id = :id", nativeQuery = true)
+    fun bumpTokenVersion(@Param("id") id: Long): Int
+
+    /**
+     * access 토큰에 넣을 현재 토큰 버전을 행 잠금 읽기로 가져온다. 진행 중인 bumpTokenVersion(로그아웃 등)이 있으면 그 커밋을 기다려
+     * 올라간 값을 읽고, 이 트랜잭션이 끝나기 전에는 새 bump 가 끼어들지 못한다(발급과 폐기를 직렬화).
+     * 일반 읽기는 트랜잭션 시작 때의 스냅샷을 보므로, 그사이 커밋된 로그아웃을 놓치고 곧바로 거부될 토큰을 줄 수 있었다.
+     */
+    @Query(value = "SELECT token_version FROM users WHERE id = :id FOR UPDATE", nativeQuery = true)
+    fun lockTokenVersion(@Param("id") id: Long): Int
 }

@@ -489,4 +489,42 @@ class UserServiceAccountTest {
         }.isInstanceOf(InvalidInputException::class.java)
         assertThat(other.passwordHash).isEqualTo("hash")
     }
+
+    // ── 토큰 버전(이미 발급된 access 토큰 끊기) ──
+
+    @Test
+    fun `비밀번호를 바꾸면 토큰 버전을 올리고, 실패하면 올리지 않는다`() {
+        `when`(passwordEncoder.matches("Current1!", "hash")).thenReturn(true)
+        `when`(passwordEncoder.encode("Abcd1234-")).thenReturn("newhash")
+        `when`(currentUserResolver.getUser()).thenReturn(user(id = 50))
+        service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Current1!", "Abcd1234-", "Abcd1234-"))
+        verify(userRepository).bumpTokenVersion(50)
+
+        `when`(currentUserResolver.getUser()).thenReturn(user(id = 51))
+        assertThatThrownBy {
+            service.changePassword(com.project.byeoldori.user.dto.ChangePasswordRequest("Wrong1!", "Abcd1234-", "Abcd1234-"))
+        }.isInstanceOf(InvalidInputException::class.java)
+        verify(userRepository, never()).bumpTokenVersion(51)
+    }
+
+    @Test
+    fun `비밀번호 재설정을 마치면 토큰 버전을 올린다`() {
+        val owner = user(id = 60)
+        val token = com.project.byeoldori.user.entity.PasswordResetToken(user = owner)
+        `when`(passwordResetTokenRepo.findByIdAndUsedAtIsNull(token.id)).thenReturn(Optional.of(token))
+        `when`(passwordResetTokenRepo.consume(eq(token.id) ?: "", any(LocalDateTime::class.java) ?: LocalDateTime.MIN)).thenReturn(1)
+        `when`(passwordEncoder.encode("Abcd1234-")).thenReturn("newhash")
+
+        service.confirmPasswordReset(com.project.byeoldori.user.dto.PasswordResetConfirmDto(token.id, "Abcd1234-", "Abcd1234-"))
+
+        verify(refreshTokenRepo).deleteByUserId(60)
+        verify(userRepository).bumpTokenVersion(60)
+    }
+
+    @Test
+    fun `탈퇴하면 토큰 버전을 올린다`() {
+        `when`(currentUserResolver.getUser()).thenReturn(user(id = 42))
+        service.deleteAccount()
+        verify(userRepository).bumpTokenVersion(42)
+    }
 }
