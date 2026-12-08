@@ -1,5 +1,7 @@
 package com.project.byeoldori.notification.controller
 
+import com.project.byeoldori.common.exception.ErrorCode
+import com.project.byeoldori.common.exception.NotFoundException
 import com.project.byeoldori.common.web.ApiResponse
 import com.project.byeoldori.community.common.dto.PageResponse
 import com.project.byeoldori.community.common.dto.toPageResponse
@@ -43,6 +45,8 @@ class NotificationController(
         @RequestAttribute("currentUser") user: User,
         @PathVariable id: Long
     ): ResponseEntity<ApiResponse<Unit>> {
+        // 없는 알림과 남의 알림은 같은 404 로 답한다(이미 읽은 내 알림은 그대로 200)
+        if (!notificationRepository.existsByIdAndUserId(id, user.id)) throw NotFoundException(ErrorCode.NOTIFICATION_NOT_FOUND)
         notificationRepository.markAsRead(id, user.id)
         return ResponseEntity.ok(ApiResponse.ok(Unit))
     }
