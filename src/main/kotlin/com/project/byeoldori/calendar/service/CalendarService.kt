@@ -240,9 +240,9 @@ class CalendarService(
         return map.values.sortedBy { it.date }
     }
 
-    // 일정 사진은 본인이 올린 파일만 붙일 수 있다(남의 파일 URL 을 붙이면 그 파일의 삭제를 막을 수 있다)
+    // 일정 사진은 본인이 올렸거나 본인 일정에 이미 붙어 있는(예전 업로드) 파일만 붙일 수 있다(남의 파일 URL 을 붙이면 그 파일의 삭제를 막을 수 있다)
     private fun requireOwnUploads(user: User, urls: List<String>) {
-        if (urls.any { it.length > 512 || !uploadedFiles.isUploadedBy(it, user.id) }) {
+        if (urls.any { it.length > 512 || !(uploadedFiles.isUploadedBy(it, user.id) || photos.existsByUrlAndOwner(it, user.id)) }) {
             throw InvalidInputException("업로드한 이미지만 첨부할 수 있습니다.")
         }
     }

@@ -16,7 +16,8 @@ import org.springframework.transaction.annotation.Transactional
 @Transactional
 class UserSavedSiteService(
     private val savedSiteRepo: UserSavedSiteRepository,
-    private val siteRepo: ObservationSiteRepository
+    private val siteRepo: ObservationSiteRepository,
+    private val customWriter: CustomSavedSiteWriter
 ) {
 
     // 공식 관측지는 (user_id, site_id) UNIQUE(V9)라, 같은 사용자의 토글이 동시에 두 번 들어오면 한쪽 INSERT 가
@@ -48,17 +49,9 @@ class UserSavedSiteService(
                 savedSiteRepo.deleteByIdIn(savedSites.map { it.id })
                 SiteToggleResponse(isSaved = false, savedSiteId = null)
             } else {
-                val newCustomSite = UserSavedSite(
-                    user = user,
-                    customName = request.name ?: "이름 없는 장소",
-                    customLatitude = request.latitude,
-                    customLongitude = request.longitude
-                )
-                val newSavedSite = savedSiteRepo.save(newCustomSite)
-                // 임의 장소에는 UNIQUE 가 없어, 동시에 두 요청이 모두 "없음"을 보고 저장하면 같은 좌표가 두 행이 된다.
-                // 저장 직후 다시 읽어 가장 먼저 만들어진 행만 남기고 나머지를 지운다(양쪽 요청이 같은 행을 돌려받는다).
-                val kept = dedupeCustomSite(user, request.latitude, request.longitude) ?: newSavedSite.id
-                SiteToggleResponse(isSaved = true, savedSiteId = kept)
+                // 임의 장소에는 UNIQUE 가 없어, 사용자 행을 잠근 트랜잭션 안에서 다시 확인하고 저장한다(동시에 온 요청은 먼저 저장된 행을 돌려받는다)
+                val id = customWriter.addIfAbsent(user.id, request.name ?: "이름 없는 장소", request.latitude, request.longitude)
+                SiteToggleResponse(isSaved = true, savedSiteId = id)
             }
         }
         // 요청 정보가 잘못된 경우

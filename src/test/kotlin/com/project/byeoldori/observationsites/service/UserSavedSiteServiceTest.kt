@@ -26,9 +26,11 @@ class UserSavedSiteServiceTest {
 
     private val savedRepo = mock(UserSavedSiteRepository::class.java)
     private val siteRepo = mock(ObservationSiteRepository::class.java)
-    private val service = UserSavedSiteService(savedRepo, siteRepo)
-
     private val me = User(id = 1, email = "me@test.com", passwordHash = "x", name = "나", phone = "010")
+    private val userRepo = mock(com.project.byeoldori.user.repository.UserRepository::class.java).also {
+        `when`(it.findByIdForUpdate(1L)).thenReturn(me)
+    }
+    private val service = UserSavedSiteService(savedRepo, siteRepo, CustomSavedSiteWriter(savedRepo, userRepo))
     private val site = ObservationSite(id = 10, name = "별마로 천문대", latitude = 37.1978, longitude = 128.4865)
 
     private fun saveReturnsArgument() {
