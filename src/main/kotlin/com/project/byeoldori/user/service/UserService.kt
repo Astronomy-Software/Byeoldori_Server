@@ -181,13 +181,14 @@ class UserService(
             ?.takeIf { it.deletedAt == null }
             ?: throw InvalidInputException(LOGIN_FAILED_MESSAGE)
 
-        if (user.provider != null) {
-            throw ConflictException(ErrorCode.LOGIN_METHOD_MISMATCH, "${user.provider} 계정입니다. ${user.provider}으로 로그인해주세요.")
-        }
-
-        // 비밀번호를 먼저 확인해야 비밀번호를 모르는 사람에게 "인증 안 된 계정"이라는 정보가 새지 않는다
+        // 비밀번호를 먼저 확인해야 비밀번호를 모르는 사람에게 소셜 연동·인증 여부 같은 계정 정보가 새지 않는다.
+        // (소셜 전용 계정의 비밀번호는 아무도 모르는 값이라 항상 여기서 같은 메시지로 실패한다)
         if (!passwordEncoder.matches(req.password, user.passwordHash)) {
             throw InvalidInputException(LOGIN_FAILED_MESSAGE)
+        }
+        // 비밀번호가 맞는 사람에게만 소셜 연동 안내를 준다
+        if (user.provider != null) {
+            throw ConflictException(ErrorCode.LOGIN_METHOD_MISMATCH, "${user.provider} 계정입니다. ${user.provider}으로 로그인해주세요.")
         }
         if (!user.emailVerified) throw ForbiddenException(ErrorCode.EMAIL_NOT_VERIFIED.message)
 

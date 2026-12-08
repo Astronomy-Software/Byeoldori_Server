@@ -175,6 +175,10 @@ class GcsStorageServiceTest {
     fun `외부 URL 은 지우지 않는다`() {
         service().deleteImageByUrl("https://evil.example.com/byeoldori-test/images/2026/12/01/x.png")
         service().deleteImageByUrl("http://localhost:8080/files/2026/12/01/x.png")
+        // 접두어만 같은 형제 버킷 주소와 경로 조작 주소
+        service().deleteImageByUrl("https://storage.googleapis.com/byeoldori-test-other/images/2026/12/01/x.png")
+        service().deleteImageByUrl("https://storage.googleapis.com/byeoldori-test/../other/x.png")
+        service().deleteImageByUrl("https://storage.googleapis.com/byeoldori-test")
         verifyNoInteractions(gcs)
     }
 

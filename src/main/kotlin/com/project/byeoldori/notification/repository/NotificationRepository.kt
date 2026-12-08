@@ -14,6 +14,8 @@ interface NotificationRepository : JpaRepository<Notification, Long> {
 
     fun countByUserIdAndIsReadFalse(userId: Long): Long
 
+    fun existsByIdAndUserId(id: Long, userId: Long): Boolean
+
     @Modifying
     @Query("UPDATE Notification n SET n.isRead = true WHERE n.id = :id AND n.user.id = :userId")
     fun markAsRead(id: Long, userId: Long): Int

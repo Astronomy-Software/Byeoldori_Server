@@ -5,7 +5,9 @@ import com.project.byeoldori.observationsites.entity.ObservationSite
 import com.project.byeoldori.observationsites.entity.UserSavedSite
 import com.project.byeoldori.observationsites.repository.ObservationSiteRepository
 import com.project.byeoldori.observationsites.repository.UserSavedSiteRepository
+import com.project.byeoldori.observationsites.service.CustomSavedSiteWriter
 import com.project.byeoldori.observationsites.service.UserSavedSiteService
+import org.springframework.context.annotation.Import
 import com.project.byeoldori.user.entity.User
 import com.project.byeoldori.user.repository.UserRepository
 import org.assertj.core.api.Assertions.assertThat
@@ -25,13 +27,15 @@ import org.springframework.transaction.annotation.Transactional
 @DataJpaTest
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import(CustomSavedSiteWriter::class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class UserSavedSiteToggleRaceTest @Autowired constructor(
     private val users: UserRepository,
     private val sites: ObservationSiteRepository,
     private val saved: UserSavedSiteRepository,
+    private val writer: CustomSavedSiteWriter,
 ) {
-    private val service by lazy { UserSavedSiteService(saved, sites) }
+    private val service by lazy { UserSavedSiteService(saved, sites, writer) }
 
     @AfterEach
     fun cleanUp() {
@@ -62,5 +66,27 @@ class UserSavedSiteToggleRaceTest @Autowired constructor(
         assertThat(service.toggleSite(me, SiteToggleRequest(latitude = 36.5, longitude = 127.5)).isSaved).isTrue()
         assertThat(service.toggleSite(me, SiteToggleRequest(latitude = 36.5, longitude = 127.5)).isSaved).isFalse()
         assertThat(saved.findAllByUser(me)).isEmpty()
+    }
+
+    @Test
+    fun `같은 좌표 저장이 동시에 들어오면 한 행만 만들고 두 요청이 같은 id 를 돌려받는다`() {
+        val me = users.save(User(email = "toggle-custom-race@test.com", passwordHash = "x", name = "나", phone = "010"))
+        cleanups += { users.deleteById(me.id) }
+        cleanups += { saved.deleteByIdIn(saved.findAllByUser(me).map { it.id }) }
+
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            repeat(5) { round ->
+                val lat = 35.0 + round
+                val start = java.util.concurrent.CountDownLatch(1)
+                val results = (1..4).map {
+                    pool.submit<Long> { start.await(); writer.addIfAbsent(me.id, "장소", lat, 126.5) }
+                }
+                start.countDown()
+                val ids = results.map { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }.toSet()
+                assertThat(ids).hasSize(1)
+                assertThat(saved.findAllByUserAndCustomLatitudeAndCustomLongitude(me, lat, 126.5).map { it.id }).containsExactlyElementsOf(ids)
+            }
+        } finally { pool.shutdownNow() }
     }
 }

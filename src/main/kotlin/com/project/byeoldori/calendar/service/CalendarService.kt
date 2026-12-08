@@ -65,6 +65,8 @@ class CalendarService(
             .filter { it.isNotBlank() }
             .distinct()
 
+        requireOwnUploads(user, urls)
+
         if (urls.isNotEmpty()) {
             val curCount: Long = photos.countByEventId(saved.id!!)
             val room: Int = maxPhotosPerEvent - curCount.toInt()
@@ -167,6 +169,7 @@ class CalendarService(
             val cleaned = urls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             val existingUrls = currentImages.map { it.url }.toSet()
             val attach = cleaned.filterNot { it in existingUrls }
+            requireOwnUploads(user, attach)
 
             val room = maxPhotosPerEvent - currentImages.size
             if (attach.size > room) throw InvalidInputException(ErrorCode.MAX_IMAGE_COUNT_EXCEEDED.message)
@@ -235,6 +238,13 @@ class CalendarService(
             }
         }
         return map.values.sortedBy { it.date }
+    }
+
+    // 일정 사진은 본인이 올렸거나 본인 일정에 이미 붙어 있는(예전 업로드) 파일만 붙일 수 있다(남의 파일 URL 을 붙이면 그 파일의 삭제를 막을 수 있다)
+    private fun requireOwnUploads(user: User, urls: List<String>) {
+        if (urls.any { it.length > 512 || !(uploadedFiles.isUploadedBy(it, user.id) || photos.existsByUrlAndOwner(it, user.id)) }) {
+            throw InvalidInputException("업로드한 이미지만 첨부할 수 있습니다.")
+        }
     }
 
     private fun getTargetNames(eventId: Long): List<String> =

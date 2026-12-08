@@ -2,7 +2,9 @@ package com.project.byeoldori.user.repository
 
 import com.project.byeoldori.user.entity.User
 import org.springframework.data.jpa.repository.EntityGraph
+import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -13,6 +15,11 @@ import java.util.*
 @Repository
 interface UserRepository : JpaRepository<User, Long> {
     // 탈퇴한 계정 id(탈퇴 뒤 남은 개인 데이터 정리 대상을 고를 때 쓴다)
+    // 같은 사용자의 쓰기를 한 줄로 세울 때 쓰는 행 잠금
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.id = :id")
+    fun findByIdForUpdate(@Param("id") id: Long): User?
+
     @Query("select u.id from User u where u.deletedAt is not null")
     fun findDeletedIds(): List<Long>
 

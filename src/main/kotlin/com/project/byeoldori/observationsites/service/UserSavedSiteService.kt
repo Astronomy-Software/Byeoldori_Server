@@ -16,7 +16,8 @@ import org.springframework.transaction.annotation.Transactional
 @Transactional
 class UserSavedSiteService(
     private val savedSiteRepo: UserSavedSiteRepository,
-    private val siteRepo: ObservationSiteRepository
+    private val siteRepo: ObservationSiteRepository,
+    private val customWriter: CustomSavedSiteWriter
 ) {
 
     // 공식 관측지는 (user_id, site_id) UNIQUE(V9)라, 같은 사용자의 토글이 동시에 두 번 들어오면 한쪽 INSERT 가
@@ -48,20 +49,23 @@ class UserSavedSiteService(
                 savedSiteRepo.deleteByIdIn(savedSites.map { it.id })
                 SiteToggleResponse(isSaved = false, savedSiteId = null)
             } else {
-                val newCustomSite = UserSavedSite(
-                    user = user,
-                    customName = request.name ?: "이름 없는 장소",
-                    customLatitude = request.latitude,
-                    customLongitude = request.longitude
-                )
-                val newSavedSite = savedSiteRepo.save(newCustomSite)
-                SiteToggleResponse(isSaved = true, savedSiteId = newSavedSite.id)
+                // 임의 장소에는 UNIQUE 가 없어, 사용자 행을 잠근 트랜잭션 안에서 다시 확인하고 저장한다(동시에 온 요청은 먼저 저장된 행을 돌려받는다)
+                val id = customWriter.addIfAbsent(user.id, request.name ?: "이름 없는 장소", request.latitude, request.longitude)
+                SiteToggleResponse(isSaved = true, savedSiteId = id)
             }
         }
         // 요청 정보가 잘못된 경우
         else {
             throw InvalidInputException("관측지 ID 또는 좌표 정보가 필요합니다.")
         }
+    }
+
+    private fun dedupeCustomSite(user: User, latitude: Double, longitude: Double): Long? {
+        val rows = savedSiteRepo.findAllByUserAndCustomLatitudeAndCustomLongitude(user, latitude, longitude)
+        if (rows.size < 2) return rows.firstOrNull()?.id
+        val keep = rows.minOf { it.id }
+        savedSiteRepo.deleteByIdIn(rows.map { it.id }.filter { it != keep })
+        return keep
     }
 
     // 동시에 들어온 다른 요청이 먼저 저장했으면 그 행을 그대로 돌려준다(이미 저장된 상태 = 성공).

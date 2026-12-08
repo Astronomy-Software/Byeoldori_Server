@@ -1,5 +1,6 @@
 package com.project.byeoldori.calendar.service
 
+import com.project.byeoldori.calendar.dto.CreateEventRequest
 import com.project.byeoldori.calendar.dto.UpdateEventRequest
 import com.project.byeoldori.calendar.entity.CalendarImage
 import com.project.byeoldori.calendar.entity.ObservationEvent
@@ -109,6 +110,36 @@ class CalendarImageDeletionTest @Autowired constructor(
 
         verify(storage).deleteImageByUrl(gone)
         verify(storage, never()).deleteImageByUrl(keep)
+    }
+
+    @Test
+    fun `일정 생성과 수정에는 내가 올린 사진 URL 만 붙일 수 있다`() {
+        val me = user(1); val other = user(2)
+        val mine = ownedUrl(me, "mine-ok"); val theirs = ownedUrl(other, "theirs")
+        val unknown = "http://localhost:8080/files/2026/10/20/unknown.png"
+        val start = LocalDateTime.of(2026, 10, 20, 21, 0)
+
+        for (bad in listOf(theirs, unknown, "https://evil.example.com/x.png", "http://localhost:8080/files/" + "a".repeat(520))) {
+            assertThatThrownBy { service.create(me, CreateEventRequest(title = "관측", startAt = start, imageUrls = listOf(mine, bad))) }
+                .isInstanceOf(InvalidInputException::class.java)
+        }
+        val id = service.create(me, CreateEventRequest(title = "관측", startAt = start, imageUrls = listOf(mine)))
+        assertThat(photos.countByEventId(id)).isEqualTo(1)
+
+        assertThatThrownBy { service.update(me, id, UpdateEventRequest(addImageUrls = listOf(theirs))) }
+            .isInstanceOf(InvalidInputException::class.java)
+        // 업로드 기록이 없어도 내 다른 일정에 붙어 있는 예전 사진은 붙일 수 있고, 남의 일정에만 붙은 사진은 안 된다
+        val legacy = "http://localhost:8080/files/2026/01/01/legacy.png"
+        eventWithPhotos(me, listOf(legacy))
+        val othersLegacy = "http://localhost:8080/files/2026/01/01/others-legacy.png"
+        eventWithPhotos(other, listOf(othersLegacy))
+        service.update(me, id, UpdateEventRequest(addImageUrls = listOf(legacy)))
+        assertThatThrownBy { service.update(me, id, UpdateEventRequest(addImageUrls = listOf(othersLegacy))) }
+            .isInstanceOf(InvalidInputException::class.java)
+        service.update(me, id, UpdateEventRequest(removeImageIds = photos.findAllByEventIdOrderByIdAsc(id).filter { it.url == legacy }.map { it.id!! }))
+        // 이미 붙어 있는 URL 을 다시 보내는 것은 그대로 허용
+        service.update(me, id, UpdateEventRequest(addImageUrls = listOf(mine, ownedUrl(me, "mine-2"))))
+        assertThat(photos.countByEventId(id)).isEqualTo(2)
     }
 
     @Test
