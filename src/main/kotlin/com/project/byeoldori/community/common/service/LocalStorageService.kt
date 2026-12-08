@@ -4,6 +4,7 @@ import com.project.byeoldori.common.exception.*
 import com.project.byeoldori.community.common.util.ImageHeaderReader
 import com.project.byeoldori.community.common.util.ImageMetadataStripper
 import com.project.byeoldori.community.common.util.ImageMagicDetector
+import com.project.byeoldori.community.common.util.PhotoLocationReader
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -28,7 +29,7 @@ class LocalStorageService(
 
     private val logger = LoggerFactory.getLogger(this::class.java)
 
-    override fun storeImage(file: MultipartFile): String {
+    override fun storeImageWithLocation(file: MultipartFile): StoredUpload {
         if (file.isEmpty) throw InvalidInputException("업로드할 파일이 비어있습니다.")
 
         // 1) MIME 화이트리스트 우선 체크
@@ -54,7 +55,10 @@ class LocalStorageService(
 
         // 원본은 /files/** 로 누구나 받을 수 있으므로 촬영 위치(GPS)·기기 정보 같은 메타데이터를 지운 바이트만 저장한다.
         // 지울 수 없는 파일은 여기서 400 으로 거부된다(디스크에 아무것도 남기지 않음).
-        val cleaned = ImageMetadataStripper.stripForUpload(file.bytes, sniff, width, height)
+        // 촬영 위치는 같은 원본 바이트에서 지우기 전에 읽는다(업로드 기록에만 보관, 공개 파일에는 없음)
+        val original = file.bytes
+        val location = PhotoLocationReader.read(original, sniff)
+        val cleaned = ImageMetadataStripper.stripForUpload(original, sniff, width, height)
 
         // 4) 저장 경로(날짜 폴더)
         val datePath = LocalDate.now(java.time.ZoneId.of("Asia/Seoul")).toString().replace("-", "/")
@@ -91,7 +95,7 @@ class LocalStorageService(
         // 6) 공개 URL 조합.
         // 리소스 핸들러가 /files/** → baseDir/ 로 서빙하므로 URL 에 반드시 "files" 세그먼트를 넣어야
         // 실제 접근이 된다. (deleteImageByUrl 도 .../files/date/... 형식을 기대함)
-        return listOf(publicBaseUrl.trimEnd('/'), "files", datePath, filename).joinToString("/")
+        return StoredUpload(listOf(publicBaseUrl.trimEnd('/'), "files", datePath, filename).joinToString("/"), location)
     }
 
     override fun deleteImageByUrl(url: String) {
@@ -145,10 +149,11 @@ class LocalStorageService(
         }
     }
 
-    override fun storeFile(file: MultipartFile): String {
+    override fun storeFileWithLocation(file: MultipartFile): StoredUpload {
         val ext = AttachmentPolicy.validateAndExt(file)
         // 이미지 첨부는 촬영 정보를 지운 바이트(지울 수 없으면 여기서 400, 디스크에 남기지 않음)
-        val bytes = AttachmentPolicy.bytesToStore(file)
+        val prepared = AttachmentPolicy.prepare(file)
+        val bytes = prepared.bytes
 
         // 리소스 핸들러는 /files/** → baseDir/ 로 서빙한다. 그러므로 디스크는 baseDir/attach/date 에
         // 저장하고 URL 은 publicBaseUrl/files/attach/date 로 반환해야 실제 접근 경로가 일치한다.
@@ -162,8 +167,10 @@ class LocalStorageService(
         val target = dir.resolve(filename)
         Files.write(target, bytes)
 
-        return listOf(publicBaseUrl.trimEnd('/'), "files", "attach", datePath, filename)
-            .joinToString("/")
+        return StoredUpload(
+            listOf(publicBaseUrl.trimEnd('/'), "files", "attach", datePath, filename).joinToString("/"),
+            prepared.location,
+        )
     }
 
     override fun storeJson(file: MultipartFile): String {

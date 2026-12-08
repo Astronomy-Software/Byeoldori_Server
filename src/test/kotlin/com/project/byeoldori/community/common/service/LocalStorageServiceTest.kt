@@ -34,6 +34,22 @@ class LocalStorageServiceTest {
     }
 
     @Test
+    fun `사진의 촬영 위치는 같은 원본에서 읽어 돌려주고 저장한 파일에는 남기지 않는다(이미지·첨부)`() {
+        val gps = com.project.byeoldori.community.common.util.ExifTestImages.gpsTiff()
+        val storage = service()
+        val jpeg = MockMultipartFile("file", "p.jpg", "image/jpeg", com.project.byeoldori.community.common.util.ExifTestImages.jpeg(gps))
+        val png = MockMultipartFile("file", "p.png", "image/png", com.project.byeoldori.community.common.util.ExifTestImages.png(gps))
+        for ((stored, format) in listOf(storage.storeImageWithLocation(jpeg) to "jpeg", storage.storeFileWithLocation(png) to "png")) {
+            assertThat(stored.location?.latitude).describedAs(format).isEqualByComparingTo("37.566633")
+            val saved = Files.readAllBytes(dir.resolve(stored.url.removePrefix("$base/files/")))
+            assertThat(com.project.byeoldori.community.common.util.PhotoLocationReader.read(saved, format)).describedAs(format).isNull()
+        }
+        // 문서 첨부와 위치 없는 사진은 null
+        assertThat(storage.storeFileWithLocation(MockMultipartFile("file", "a.txt", "text/plain", "hi".toByteArray())).location).isNull()
+        assertThat(storage.storeImageWithLocation(png()).location).isNull()
+    }
+
+    @Test
     fun `썸네일 경로는 원본 경로에서 정해진다`() {
         val uuid = "123e4567-e89b-12d3-a456-426614174000"
         assertThat(StorageService.thumbnailPathOf("2026/10/20/$uuid.png")).isEqualTo("thumbnails/2026/10/20/$uuid.jpg")

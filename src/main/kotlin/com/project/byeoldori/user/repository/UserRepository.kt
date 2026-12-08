@@ -20,6 +20,13 @@ interface UserRepository : JpaRepository<User, Long> {
     @Query("select u from User u where u.id = :id")
     fun findByIdForUpdate(@Param("id") id: Long): User?
 
+    /**
+     * 탈퇴하지 않은 사용자 행을 잠그고 id 를 돌려준다(없거나 탈퇴했으면 null). 잠금 읽기라 진행 중인 탈퇴가 있으면 그 커밋을 기다려
+     * 최신 deleted_at 을 본다. 영속성 컨텍스트의 옛 엔티티 대신 DB 값을 읽으려고 네이티브로 쓴다.
+     */
+    @Query(value = "SELECT id FROM users WHERE id = :id AND deleted_at IS NULL FOR UPDATE", nativeQuery = true)
+    fun lockActiveUserId(@Param("id") id: Long): Long?
+
     @Query("select u.id from User u where u.deletedAt is not null")
     fun findDeletedIds(): List<Long>
 

@@ -2,12 +2,19 @@ package com.project.byeoldori.community.common.service
 
 import com.project.byeoldori.calendar.repository.CalendarImageRepository
 import com.project.byeoldori.common.exception.UploadQuotaExceededException
+import com.project.byeoldori.common.exception.ErrorCode
+import com.project.byeoldori.common.exception.NotFoundException
 import com.project.byeoldori.community.common.domain.UploadedFile
+import com.project.byeoldori.community.common.dto.PageResponse
+import com.project.byeoldori.community.common.dto.PhotoLocationResponse
+import com.project.byeoldori.community.common.dto.toPageResponse
+import com.project.byeoldori.community.common.util.PhotoLocationReader.PhotoLocation
 import com.project.byeoldori.community.common.repository.UploadedFileRepository
 import com.project.byeoldori.community.post.repository.PostImageRepository
 import com.project.byeoldori.user.repository.UserRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.transaction.support.TransactionSynchronization
@@ -47,10 +54,42 @@ class UploadedFileService(
         }
     }
 
+    /**
+     * 업로드 기록. location 은 원본 EXIF 에서 읽은 촬영 위치·시각(PhotoLocationReader, 없으면 null)이고
+     * 이 기록에만 보관된다(공개 파일에서는 지운다). 좌표는 로그에 남기지 않는다.
+     */
     @Transactional
-    fun record(url: String, uploaderId: Long, sizeBytes: Long) {
-        repo.save(UploadedFile(url = url, uploaderId = uploaderId, sizeBytes = sizeBytes))
+    fun record(url: String, uploaderId: Long, sizeBytes: Long, location: PhotoLocation? = null) {
+        // 위치를 넣을 때는 사용자 행을 잠그고 탈퇴 여부를 다시 본다(잠금 순서: 사용자 행 → uploaded_file, 탈퇴와 같다).
+        // 탈퇴 전에 시작된 업로드가 탈퇴의 위치 비우기가 커밋된 뒤에 위치를 다시 써 넣지 않게 한다. 탈퇴했으면 업로더 기록만 남긴다.
+        val kept = location?.takeIf { userRepo.lockActiveUserId(uploaderId) != null }
+        repo.save(
+            UploadedFile(
+                url = url, uploaderId = uploaderId, sizeBytes = sizeBytes,
+                latitude = kept?.latitude, longitude = kept?.longitude,
+                takenAt = kept?.takenAt, takenAtOffset = kept?.takenAt?.let { kept.takenAtOffset },
+            )
+        )
     }
+
+    /** 내가 올린 파일의 촬영 위치. 기록이 없거나 남이 올린 파일이면 404(있는지도 알려 주지 않는다). */
+    @Transactional(readOnly = true)
+    fun photoLocationOf(url: String, uploaderId: Long): PhotoLocationResponse {
+        val record = repo.findByUrl(url)?.takeIf { it.uploaderId == uploaderId }
+            ?: throw NotFoundException(ErrorCode.FILE_NOT_FOUND)
+        return PhotoLocationResponse.of(record)
+    }
+
+    /** 내가 올린 파일 중 촬영 위치가 있는 것(최근 업로드 먼저). */
+    @Transactional(readOnly = true)
+    fun myPhotoLocations(uploaderId: Long, page: Int, size: Int): PageResponse<PhotoLocationResponse> =
+        repo.findByUploaderIdAndLatitudeIsNotNullOrderByCreatedAtDescIdDesc(
+            uploaderId, PageRequest.of(page.coerceIn(0, MAX_PAGE), size.coerceIn(1, MAX_PAGE_SIZE)),
+        ).map { PhotoLocationResponse.of(it) }.toPageResponse()
+
+    /** 탈퇴 시 호출한다. 그 사용자가 올린 파일들의 촬영 위치·시각을 비운다(업로더 기록은 파일 정리 근거로 남긴다). */
+    @Transactional
+    fun clearPhotoLocations(uploaderId: Long): Int = repo.clearPhotoLocations(uploaderId)
 
     /**
      * 게시글·일정 이미지 행을 지운 "같은 트랜잭션 안에서" 호출한다.
@@ -97,6 +136,11 @@ class UploadedFileService(
 
     // 게시글·일정·프로필 중 하나라도 이 URL 을 참조하는지
     fun isReferenced(url: String): Boolean = isStillReferenced(url)
+
+    private companion object {
+        const val MAX_PAGE_SIZE = 50
+        const val MAX_PAGE = 10_000
+    }
 
     private fun isStillReferenced(url: String): Boolean =
         postImageRepo.existsByUrl(url) ||

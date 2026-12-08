@@ -1,9 +1,19 @@
 package com.project.byeoldori.community.common.service
 
+import com.project.byeoldori.community.common.util.PhotoLocationReader.PhotoLocation
 import org.springframework.web.multipart.MultipartFile
 
+/** 저장한 파일의 공개 URL 과, 원본(메타데이터를 지우기 전) EXIF 에서 읽은 촬영 위치(없으면 null). 위치는 공개하지 않는다. */
+data class StoredUpload(val url: String, val location: PhotoLocation?)
+
 interface StorageService {
-    fun storeImage(file: MultipartFile): String  // 저장 후 공개 URL 반환
+    fun storeImage(file: MultipartFile): String = storeImageWithLocation(file).url  // 저장 후 공개 URL 반환
+
+    /**
+     * storeImage 와 같고, 검사를 통과한 원본 바이트 한 벌로 촬영 위치를 읽은 뒤 메타데이터를 지워 저장한다
+     * (multipart 를 두 번 읽지 않는다). 업로드 기록에 위치를 넘길 때 쓴다.
+     */
+    fun storeImageWithLocation(file: MultipartFile): StoredUpload
     fun deleteImageByUrl(url: String)
 
     /**
@@ -23,7 +33,10 @@ interface StorageService {
     fun storeJson(file: MultipartFile): String
 
     // 게시글 첨부용 일반 파일 업로드 (문서 등, 공개 URL 반환)
-    fun storeFile(file: MultipartFile): String
+    fun storeFile(file: MultipartFile): String = storeFileWithLocation(file).url
+
+    /** storeFile 과 같고, 내용이 사진이면 원본 EXIF 의 촬영 위치도 돌려준다(문서면 null). */
+    fun storeFileWithLocation(file: MultipartFile): StoredUpload
 
     companion object {
         private val SAFE_PATH = Regex("""^[A-Za-z0-9_./-]+$""")
