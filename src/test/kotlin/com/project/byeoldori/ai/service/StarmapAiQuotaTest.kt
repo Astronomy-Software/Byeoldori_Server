@@ -107,6 +107,16 @@ class StarmapAiQuotaTest {
     }
 
     @Test
+    fun `사용자 한도가 0 이면 남은 횟수는 전체 한도만 본다`() {
+        val q = StarmapAiQuota(redis, StarmapAiProperties(userDailyLimit = 0, globalDailyLimit = 500), clock)
+        @Suppress("UNCHECKED_CAST")
+        val ops = mock(ValueOperations::class.java) as ValueOperations<String, String>
+        `when`(redis.opsForValue()).thenReturn(ops)
+        `when`(ops.multiGet(keys)).thenReturn(listOf("120", "10"))
+        assertThat(q.remaining(7)).isEqualTo(490)
+    }
+
+    @Test
     fun `스크립트 - 두 한도를 먼저 확인하고 함께 올리며, 남은 횟수는 둘 중 작은 쪽, 환불은 0 아래로 내리지 않는다`() {
         val script = StarmapAiQuota.CHECK_AND_INCR.scriptAsString
         assertThat(script.indexOf("return -1")).isLessThan(script.indexOf("INCR'"))

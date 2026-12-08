@@ -17,6 +17,7 @@ import java.time.format.DateTimeFormatter
 /**
  * 별지도 AI 도우미의 하루(KST) 사용 한도. 키는 ai:starmap:u:{userId}:{yyyyMMdd}, ai:starmap:all:{yyyyMMdd}.
  *
+ * 사용자 한도(user-daily-limit)가 0 이하면 사용자별 한도 없이 전체 한도만 본다(사용자 카운터는 통계용으로 계속 올린다).
  * 두 한도를 Lua 스크립트 하나로 확인하고 함께 올린다(INCR + 이틀 TTL, RateLimitFilter 와 같은 방식).
  * 한도에 걸린 요청은 어느 카운터도 올리지 않는다. Redis 가 응답하지 않으면 통과시키지 않고 503 으로 막는다
  * (로그인 레이트리밋과 달리 여기서는 비용 상한이 가용성보다 중요하다).
@@ -80,8 +81,9 @@ class StarmapAiQuota(
         }
         if (counts == null) throw AiUnavailableException()
         val used = counts.map { it?.toLongOrNull() ?: 0L }
-        val userLeft = props.userDailyLimit - used.getOrElse(0) { 0L }
         val globalLeft = props.globalDailyLimit - used.getOrElse(1) { 0L }
+        if (props.userDailyLimit <= 0) return globalLeft.coerceAtLeast(0).toInt()
+        val userLeft = props.userDailyLimit - used.getOrElse(0) { 0L }
         return minOf(userLeft, globalLeft).coerceAtLeast(0).toInt()
     }
 
@@ -104,7 +106,7 @@ class StarmapAiQuota(
         internal val CHECK_AND_INCR: RedisScript<Long> = DefaultRedisScript(
             """
             local u = tonumber(redis.call('GET', KEYS[1]) or '0')
-            if u >= tonumber(ARGV[1]) then return -1 end
+            if tonumber(ARGV[1]) > 0 and u >= tonumber(ARGV[1]) then return -1 end
             local g = tonumber(redis.call('GET', KEYS[2]) or '0')
             if g >= tonumber(ARGV[2]) then return -2 end
             local counts = {}
@@ -114,7 +116,9 @@ class StarmapAiQuota(
                     redis.call('EXPIRE', KEYS[i], ARGV[3])
                 end
             end
-            return math.min(tonumber(ARGV[1]) - counts[1], tonumber(ARGV[2]) - counts[2])
+            local gLeft = tonumber(ARGV[2]) - counts[2]
+            if tonumber(ARGV[1]) <= 0 then return gLeft end
+            return math.min(tonumber(ARGV[1]) - counts[1], gLeft)
             """.trimIndent(),
             Long::class.javaObjectType
         )
