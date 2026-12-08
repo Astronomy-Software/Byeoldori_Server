@@ -91,6 +91,10 @@ class UploadedFileService(
         }
     }
 
+    /** 이 URL 을 uploaderId 본인이 올렸는지(업로드 기록 기준). 기록이 없으면 false. */
+    @Transactional(readOnly = true)
+    fun isUploadedBy(url: String, uploaderId: Long): Boolean = repo.findByUrl(url)?.uploaderId == uploaderId
+
     // 게시글·일정·프로필 중 하나라도 이 URL 을 참조하는지
     fun isReferenced(url: String): Boolean = isStillReferenced(url)
 
